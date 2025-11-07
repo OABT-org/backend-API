@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: API for user onboarding and authentication.
 servers:
-  - url: https://your-render-app.onrender.com
+  - url: https://own-a-book-api.onrender.com
   - url: http://localhost:5000
 paths:
   /health:
@@ -17,7 +17,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
-  /api/auth/register:
+  /api/v1/auth/register:
     post:
       summary: Register a new user
       tags: [Auth]
@@ -46,7 +46,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /api/auth/login:
+  /api/v1/auth/login:
     post:
       summary: Authenticate a user
       tags: [Auth]
