@@ -1,0 +1,180 @@
+openapi: 3.1.0
+info:
+  title: Own A Book Today API
+  version: 1.0.0
+  description: API for user onboarding and authentication.
+servers:
+  - url: https://your-render-app.onrender.com
+  - url: http://localhost:5000
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: API is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api/auth/register:
+    post:
+      summary: Register a new user
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Registration successful.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+        '409':
+          description: Email or username already taken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Registration failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/auth/login:
+    post:
+      summary: Authenticate a user
+      tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login successful.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '401':
+          description: Invalid credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Login failed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          example: ok
+    RegisterRequest:
+      type: object
+      required: [email, name, username, password]
+      properties:
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+        role:
+          type: string
+          enum: [reader, writer]
+          default: reader
+        gender:
+          type: string
+          enum: [male, female, prefer_not_to_say]
+        nationality:
+          type: string
+        telephone:
+          type: string
+        dateOfBirth:
+          type: string
+          format: date
+        favoriteGenres:
+          type: array
+          items:
+            type: string
+    RegisterResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        username:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+        gender:
+          type: string
+        favoriteGenres:
+          type: array
+          items:
+            type: string
+        nationality:
+          type: string
+        telephone:
+          type: string
+        dateOfBirth:
+          type: string
+          format: date
+    LoginRequest:
+      type: object
+      required: [emailOrUsername, password]
+      properties:
+        emailOrUsername:
+          type: string
+        password:
+          type: string
+          format: password
+    LoginResponse:
+      type: object
+      properties:
+        token:
+          type: string
+        profile:
+          type: object
+          properties:
+            id:
+              type: string
+            email:
+              type: string
+              format: email
+            username:
+              type: string
+            role:
+              type: string
+    ErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
