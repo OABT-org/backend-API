@@ -1,9 +1,9 @@
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
 
 const router = Router();
 
-router.get('/', (_req: Request, res: Response) => {
-  res.status(200).send('Hi! Welcome to Own A Book Today API');
+router.get('/', (_req, res) => {
+  res.status(200).send('Own A Book API – see /docs for usage');
 });
 
 export default router;
