@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { RequestHandler } from 'express';
 import mongoose from 'mongoose';
 import authRoutes from './routes/authRoutes';
 import * as dotenv from 'dotenv';
@@ -11,6 +11,7 @@ import { errorHandler } from './middleware/errorHandler';
 import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
+import { ClerkExpressWithAuth } from '@clerk/clerk-sdk-node';
 
 const PORT = process.env.PORT;
 const MONGO_URI = process.env.MONGO_URI;
@@ -20,11 +21,7 @@ if (!MONGO_URI) {
 
 const app = express();
 
-app.use(compression());
-app.use(express.json());
-app.use('/', rootRoutes);
-app.use('/api/v1', authRoutes);
-app.use(errorHandler);
+const clerkWithAuth = () => ClerkExpressWithAuth() as unknown as RequestHandler;
 
 app.use(helmet());
 app.use(cors());
@@ -36,6 +33,12 @@ app.use(
     legacyHeaders: false
   })
 );
+app.use(compression());
+app.use(express.json());
+app.use(clerkWithAuth());
+
+app.use('/', rootRoutes);
+app.use('/api/v1', authRoutes);
 
 app.get('/health', (_req, res) => {
   res.status(200).json({ status: 'ok' });
@@ -43,6 +46,8 @@ app.get('/health', (_req, res) => {
 
 const swaggerDocument = YAML.load('./docs/openapi.yaml');
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+
+app.use(errorHandler);
 
 mongoose
   .connect(MONGO_URI)
@@ -54,3 +59,7 @@ mongoose
     console.error('Mongo connection error', err);
     process.exit(1);
   });
+
+
+
+

@@ -1,9 +1,13 @@
-import { Router } from 'express';
-import { register, login } from '../controllers/authControllers';
+import { Router, RequestHandler } from 'express';
+import { ClerkExpressRequireAuth } from '@clerk/clerk-sdk-node';
+import { register, getProfile, upsertProfile } from '../controllers/authControllers';
 
 const router = Router();
 
-router.post('/auth/register', register);
-router.post('/auth/login', login);
+const clerkRequireAuth = () => ClerkExpressRequireAuth() as unknown as RequestHandler;
+
+router.post('/auth/register', register as RequestHandler);
+router.get('/auth/profile', clerkRequireAuth(), getProfile as unknown as RequestHandler);
+router.put('/auth/profile', clerkRequireAuth(), upsertProfile as unknown as RequestHandler);
 
 export default router;

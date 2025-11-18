@@ -1,96 +1,66 @@
 import { Request, Response } from 'express';
-import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
+import { clerkClient, StrictAuthProp } from '@clerk/clerk-sdk-node';
 import User from '../models/User';
-import * as dotenv from 'dotenv';
-dotenv.config();
 
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) {
-  throw new Error('JWT_SECRET environment variable is missing');
-}
+type AuthedRequest = Request & StrictAuthProp;
 
 export const register = async (req: Request, res: Response) => {
   try {
-    const {
-      email,
-      name,
-      username,
+    const { email, password, username, name, ...profile } = req.body;
+
+    const clerkUser = await clerkClient.users.createUser({
+      emailAddress: [email],
       password,
-      role,
-      gender,
-      favoriteGenres = [],
-      nationality,
-      telephone,
-      dateOfBirth
-    } = req.body;
-
-    const existing = await User.findOne({ $or: [{ email }, { username }] });
-    if (existing) {
-      return res.status(409).json({ message: 'Email or username already in use' });
-    }
-
-    const hashed = await bcrypt.hash(password, 10);
-    const user = await User.create({
-      email,
-      name,
       username,
-      password: hashed,
-      role,
-      gender,
-      favoriteGenres,
-      nationality,
-      telephone,
-      dateOfBirth
+      firstName: name
     });
 
-    return res.status(201).json({
-      id: user.id,
-      email: user.email,
-      username: user.username,
-      name: user.name,
-      role: user.role,
-      gender: user.gender,
-      favoriteGenres: user.favoriteGenres,
-      nationality: user.nationality,
-      telephone: user.telephone,
-      dateOfBirth: user.dateOfBirth
+    const user = await User.create({
+      clerkUserId: clerkUser.id,
+      email,
+      username,
+      name,
+      favoriteGenres: profile.favoriteGenres ?? [],
+      ...profile
     });
+
+    return res.status(201).json(user);
   } catch (error) {
-    return res.status(500).json({ message: 'Registration failed' });
+    console.error(error);
+    return res.status(500).json({ message: 'Clerk registration failed', code: 'CLERK_REGISTER_FAILED' });
   }
 };
 
-export const login = async (req: Request, res: Response) => {
+export const getProfile = async (req: AuthedRequest, res: Response) => {
   try {
-    const { emailOrUsername, password } = req.body;
-
-    const user = await User.findOne({
-      $or: [{ email: emailOrUsername }, { username: emailOrUsername }]
-    });
-
+    const user = await User.findOne({ clerkUserId: req.auth.userId });
     if (!user) {
-      return res.status(401).json({ message: 'Invalid credentials' });
+      return res.status(404).json({ message: 'Profile not found', code: 'PROFILE_NOT_FOUND' });
     }
-
-    const valid = await bcrypt.compare(password, user.password);
-    if (!valid) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
-
-    const token = jwt.sign({ sub: user.id, role: user.role }, JWT_SECRET, { expiresIn: '1h' });
-
-    return res.status(200).json({
-      token,
-      profile: {
-        id: user.id,
-        email: user.email,
-        username: user.username,
-        name: user.name,
-        role: user.role
-      }
-    });
+    return res.json(user);
   } catch (error) {
-    return res.status(500).json({ message: 'Login failed' });
+    console.error(error);
+    return res.status(500).json({ message: 'Profile lookup failed', code: 'PROFILE_LOOKUP_FAILED' });
+  }
+};
+
+export const upsertProfile = async (req: AuthedRequest, res: Response) => {
+  try {
+    const clerkUser = await clerkClient.users.getUser(req.auth.userId);
+    const emailFromClerk = clerkUser.emailAddresses?.[0]?.emailAddress;
+
+    const user = await User.findOneAndUpdate(
+      { clerkUserId: req.auth.userId },
+      {
+        clerkUserId: req.auth.userId,
+        email: req.body.email ?? emailFromClerk,
+        ...req.body
+      },
+      { upsert: true, new: true }
+    );
+    return res.json(user);
+  } catch (error) {
+    console.error(error);
+    return res.status(500).json({ message: 'Profile update failed', code: 'PROFILE_UPDATE_FAILED' });
   }
 };
