@@ -13,7 +13,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { ClerkExpressWithAuth } from '@clerk/clerk-sdk-node';
 
-const PORT = process.env.PORT;
+const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI;
 if (!MONGO_URI) {
   throw new Error('MONGO_URI environment variable is missing');
