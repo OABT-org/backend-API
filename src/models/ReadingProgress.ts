@@ -40,5 +40,7 @@ const readingProgressSchema = new Schema<ReadingProgressDocument>(
 // One progress record per user per book
 readingProgressSchema.index({ userId: 1, bookId: 1 }, { unique: true });
 readingProgressSchema.index({ userId: 1, lastReadAt: -1 });
+// Covers getContinueReading query: { userId, isCompleted: false }
+readingProgressSchema.index({ userId: 1, isCompleted: 1, lastReadAt: -1 });
 
 export default model<ReadingProgressDocument>('ReadingProgress', readingProgressSchema);

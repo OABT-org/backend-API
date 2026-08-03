@@ -16,10 +16,10 @@ export const globalLimiter = rateLimit({
   handler: json429
 });
 
-/** Strict: 50 attempts per 15 minutes — applied to register + login */
+/** Strict: 10 attempts per 15 minutes — applied to register + login */
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50,
+  max: 10,
   standardHeaders: true,
   legacyHeaders: false,
   handler: json429

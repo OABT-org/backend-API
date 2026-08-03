@@ -7,11 +7,9 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/apiError';
 import { toUserDTO } from '../utils/userDTO';
 import { RegisterInput, LoginInput, UpdateProfileInput } from '../validation/auth.schemas';
+import { DEV_TESTING } from '../config';
 
-const IS_DEV_MODE =
-  process.env.DEV_TESTING === 'true' ||
-  !process.env.CLERK_SECRET_KEY ||
-  process.env.CLERK_SECRET_KEY.startsWith('sk_test_placeholder');
+const IS_DEV_MODE = DEV_TESTING;
 
 // ─── Register ─────────────────────────────────────────────────────────────────
 

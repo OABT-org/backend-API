@@ -8,12 +8,12 @@ import { ApiError } from '../utils/apiError';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Minimal author summary attached to book responses */
+/** Minimal author summary — selects only the 3 fields we need */
 async function authorSummary(authorId: unknown) {
-  const author = await User.findById(authorId).lean();
+  const author = await User.findById(authorId).select('name username avatar').lean();
   if (!author) return null;
   return {
-    id: author._id.toString(),
+    id: (author._id as { toString(): string }).toString(),
     name: author.name,
     username: author.username,
     avatar: author.avatar ?? null

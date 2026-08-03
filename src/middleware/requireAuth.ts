@@ -1,16 +1,18 @@
 import { Request, Response, NextFunction } from 'express';
 import { clerkClient } from '@clerk/clerk-sdk-node';
 import User, { UserDocument } from '../models/User';
+import { DEV_TESTING } from '../config';
 
 export type AuthedRequest = Request & {
   currentUser: UserDocument;
   clerkUserId?: string;
 };
 
-const IS_DEV_MODE =
-  process.env.DEV_TESTING === 'true' ||
-  !process.env.CLERK_SECRET_KEY ||
-  process.env.CLERK_SECRET_KEY.startsWith('sk_test_placeholder');
+/**
+ * DEV_TESTING bypass: only active when NODE_ENV !== 'production' AND DEV_TESTING=true.
+ * The config module throws at startup if DEV_TESTING=true in production.
+ */
+const IS_DEV_MODE = DEV_TESTING;
 
 /**
  * Extracts and verifies the Clerk userId from the request.

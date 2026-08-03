@@ -23,7 +23,8 @@ function uid(req: Request) {
 export const getWriterHome = asyncHandler(async (req: Request, res: Response) => {
   const authorId = uid(req);
 
-  const [totalBooks, totalWords, drafts] = await Promise.all([
+  // Fetch genres from DB instead of hardcoding
+  const [totalBooks, totalWordsAgg, drafts, genres] = await Promise.all([
     Book.countDocuments({ authorId }),
     Book.aggregate([
       { $match: { authorId: new mongoose.Types.ObjectId(authorId.toString()) } },
@@ -33,18 +34,17 @@ export const getWriterHome = asyncHandler(async (req: Request, res: Response) =>
       .sort({ updatedAt: -1 })
       .limit(5)
       .select('title coverImage totalWords totalChapters updatedAt')
-      .lean()
+      .lean(),
+    Book.distinct('genres', { status: 'published' })
   ]);
 
-  const categories = ['Fiction', 'Non-Fiction', 'Poetry', 'Self-Help', 'Romance', 'Thriller', 'Science & Technology'];
-
   res.status(200).json({
-    greeting: `Welcome, Writer!`,
+    greeting: 'Welcome, Writer!',
     stats: {
       totalBooks,
-      totalWords: totalWords[0]?.total ?? 0
+      totalWords: totalWordsAgg[0]?.total ?? 0
     },
-    categories,
+    categories: genres.sort(),
     recentDrafts: drafts.map((b) => ({
       id: b._id.toString(),
       title: b.title,
@@ -60,15 +60,13 @@ export const getWriterHome = asyncHandler(async (req: Request, res: Response) =>
 
 export const getWriterLibrary = asyncHandler(async (req: Request, res: Response) => {
   const authorId = uid(req);
-  const { status, page = 1, limit = 20 } = req.query as {
-    status?: string; page?: string; limit?: string;
-  };
+  const { status, page = '1', limit = '20' } = req.query as Record<string, string>;
 
   const filter: Record<string, unknown> = { authorId };
   if (status) filter.status = status;
 
-  const pageNum = Math.max(1, parseInt(String(page)));
-  const limitNum = Math.min(50, Math.max(1, parseInt(String(limit))));
+  const pageNum = Math.max(1, parseInt(page));
+  const limitNum = Math.min(50, Math.max(1, parseInt(limit)));
   const skip = paginationSkip(pageNum, limitNum);
 
   const [books, total] = await Promise.all([
@@ -81,21 +79,10 @@ export const getWriterLibrary = asyncHandler(async (req: Request, res: Response)
     Book.countDocuments(filter)
   ]);
 
-  // Avg progress across all books (based on chapters published vs total)
-  const avgProgress = books.length
-    ? Math.round(
-        books.reduce((acc, b) => {
-          const pct = b.totalChapters > 0 ? (b.totalChapters / Math.max(b.totalChapters, 10)) * 100 : 0;
-          return acc + pct;
-        }, 0) / books.length
-      )
-    : 0;
-
   res.status(200).json({
     stats: {
       totalProjects: total,
-      totalWords: books.reduce((acc, b) => acc + (b.totalWords ?? 0), 0),
-      avgProgress
+      totalWords: books.reduce((acc, b) => acc + (b.totalWords ?? 0), 0)
     },
     data: books.map((b) => ({
       id: b._id.toString(),
@@ -121,14 +108,16 @@ export const createBook = asyncHandler(async (req: Request, res: Response) => {
   const { title, description, coverImage, genres, accessTier, visibility, tags } =
     req.body as CreateBookInput;
 
-  const slug = slugify(title);
+  // Generate slug with collision-safe retry
+  let slug = slugify(title);
+  let attempts = 0;
+  while (await Book.exists({ slug })) {
+    slug = slugify(title);
+    if (++attempts > 5) throw ApiError.internal('Could not generate unique slug — try a different title');
+  }
 
   const book = await Book.create({
-    title,
-    slug,
-    description,
-    coverImage,
-    genres,
+    title, slug, description, coverImage, genres,
     accessTier: accessTier ?? 'free',
     visibility: visibility ?? 'public',
     tags: tags ?? [],
@@ -199,11 +188,17 @@ export const updateBook = asyncHandler(async (req: Request, res: Response) => {
   const book = await Book.findOne({ _id: bookId, authorId: uid(req) });
   if (!book) throw ApiError.notFound('Book not found');
 
-  // Restrict edits on submitted/published books
+  // Block edits while under review or published
   if (book.status === 'submitted') {
     throw ApiError.conflict(
-      'Cannot edit a book that is under review. Withdraw submission first.',
+      'Cannot edit a book that is under review.',
       'BOOK_UNDER_REVIEW'
+    );
+  }
+  if (book.status === 'published') {
+    throw ApiError.conflict(
+      'Cannot edit a published book directly. Archive it first.',
+      'BOOK_PUBLISHED'
     );
   }
 
@@ -231,7 +226,7 @@ export const updateBook = asyncHandler(async (req: Request, res: Response) => {
   });
 });
 
-// ─── Delete (Archive) Book ────────────────────────────────────────────────────
+// ─── Delete Book ──────────────────────────────────────────────────────────────
 
 export const deleteBook = asyncHandler(async (req: Request, res: Response) => {
   const { bookId } = req.params;
@@ -240,8 +235,15 @@ export const deleteBook = asyncHandler(async (req: Request, res: Response) => {
   const book = await Book.findOne({ _id: bookId, authorId: uid(req) });
   if (!book) throw ApiError.notFound('Book not found');
 
+  // Block deletion of books currently under review or published
+  if (book.status === 'submitted') {
+    throw ApiError.conflict(
+      'Cannot delete a book that is under review. Withdraw the submission first.',
+      'BOOK_UNDER_REVIEW'
+    );
+  }
   if (book.status === 'published') {
-    // Never hard-delete published content — archive it
+    // Archive instead of hard-delete
     book.status = 'archived';
     await book.save();
     res.status(200).json({ message: 'Book archived', id: bookId });
@@ -261,10 +263,17 @@ export const createChapter = asyncHandler(async (req: Request, res: Response) =>
   const book = await Book.findOne({ _id: bookId, authorId: uid(req) });
   if (!book) throw ApiError.notFound('Book not found');
 
+  // Block chapter additions on submitted books
+  if (book.status === 'submitted') {
+    throw ApiError.conflict(
+      'Cannot add chapters while the book is under review.',
+      'BOOK_UNDER_REVIEW'
+    );
+  }
+
   const { title, chapterNumber, body, isPreview, status } = req.body as CreateChapterInput;
 
-  // Check for duplicate chapter number
-  const exists = await Chapter.findOne({ bookId, chapterNumber });
+  const exists = await Chapter.findOne({ bookId, chapterNumber }).lean();
   if (exists) {
     throw ApiError.conflict(`Chapter ${chapterNumber} already exists`, 'CHAPTER_NUMBER_TAKEN');
   }
@@ -272,16 +281,11 @@ export const createChapter = asyncHandler(async (req: Request, res: Response) =>
   const wordCount = body.trim().split(/\s+/).filter(Boolean).length;
 
   const chapter = await Chapter.create({
-    bookId,
-    title,
-    chapterNumber,
-    body,
-    wordCount,
+    bookId, title, chapterNumber, body, wordCount,
     isPreview: isPreview ?? false,
     status: status ?? 'draft'
   });
 
-  // Update book word count and chapter count
   await Book.findByIdAndUpdate(bookId, {
     $inc: { totalWords: wordCount, totalChapters: 1 }
   });
@@ -304,7 +308,6 @@ export const updateChapter = asyncHandler(async (req: Request, res: Response) =>
     throw ApiError.badRequest('Invalid ID', 'INVALID_ID');
   }
 
-  // Confirm the book belongs to this writer
   const book = await Book.findOne({ _id: bookId, authorId: uid(req) });
   if (!book) throw ApiError.notFound('Book not found');
 
@@ -314,19 +317,33 @@ export const updateChapter = asyncHandler(async (req: Request, res: Response) =>
   const updates = req.body as UpdateChapterInput;
   const oldWordCount = chapter.wordCount;
 
-  if (updates.title !== undefined) chapter.title = updates.title;
-  if (updates.chapterNumber !== undefined) chapter.chapterNumber = updates.chapterNumber;
+  // If chapterNumber is changing, check it doesn't clash with an existing one
+  if (updates.chapterNumber !== undefined && updates.chapterNumber !== chapter.chapterNumber) {
+    const clash = await Chapter.findOne({
+      bookId,
+      chapterNumber: updates.chapterNumber,
+      _id: { $ne: chapterId }
+    }).lean();
+    if (clash) {
+      throw ApiError.conflict(
+        `Chapter ${updates.chapterNumber} already exists`,
+        'CHAPTER_NUMBER_TAKEN'
+      );
+    }
+    chapter.chapterNumber = updates.chapterNumber;
+  }
+
+  if (updates.title     !== undefined) chapter.title     = updates.title;
   if (updates.isPreview !== undefined) chapter.isPreview = updates.isPreview;
-  if (updates.status !== undefined) chapter.status = updates.status;
+  if (updates.status    !== undefined) chapter.status    = updates.status;
 
   if (updates.body !== undefined) {
-    chapter.body = updates.body;
+    chapter.body      = updates.body;
     chapter.wordCount = updates.body.trim().split(/\s+/).filter(Boolean).length;
   }
 
   await chapter.save();
 
-  // Recalculate book word count delta
   const wordDelta = chapter.wordCount - oldWordCount;
   if (wordDelta !== 0) {
     await Book.findByIdAndUpdate(bookId, { $inc: { totalWords: wordDelta } });
@@ -353,9 +370,16 @@ export const deleteChapter = asyncHandler(async (req: Request, res: Response) =>
   const book = await Book.findOne({ _id: bookId, authorId: uid(req) });
   if (!book) throw ApiError.notFound('Book not found');
 
+  // Block on both submitted and published
+  if (book.status === 'submitted') {
+    throw ApiError.conflict(
+      'Cannot delete chapters while the book is under review.',
+      'BOOK_UNDER_REVIEW'
+    );
+  }
   if (book.status === 'published') {
     throw ApiError.conflict(
-      'Cannot delete chapters from a published book. Archive the book first.',
+      'Cannot delete chapters from a published book.',
       'PUBLISHED_BOOK_IMMUTABLE'
     );
   }
@@ -371,7 +395,7 @@ export const deleteChapter = asyncHandler(async (req: Request, res: Response) =>
   res.status(204).send();
 });
 
-// ─── Submit Book for Review ───────────────────────────────────────────────────
+// ─── Submit Book ──────────────────────────────────────────────────────────────
 
 export const submitBook = asyncHandler(async (req: Request, res: Response) => {
   const { bookId } = req.params;
@@ -387,17 +411,13 @@ export const submitBook = asyncHandler(async (req: Request, res: Response) => {
     );
   }
 
-  // Validate submission requirements
   const errors: string[] = [];
-  if (!book.title?.trim()) errors.push('Title is required');
+  if (!book.title?.trim())       errors.push('Title is required');
   if (!book.description?.trim()) errors.push('Description is required');
-  if (!book.coverImage) errors.push('Cover image is required');
-  if (!book.genres?.length) errors.push('At least one genre is required');
+  if (!book.coverImage)          errors.push('Cover image is required');
+  if (!book.genres?.length)      errors.push('At least one genre is required');
 
-  const publishedChapters = await Chapter.countDocuments({
-    bookId,
-    status: 'published'
-  });
+  const publishedChapters = await Chapter.countDocuments({ bookId, status: 'published' });
   if (publishedChapters < 1) errors.push('At least one published chapter is required');
 
   if (errors.length) {
@@ -411,14 +431,10 @@ export const submitBook = asyncHandler(async (req: Request, res: Response) => {
   book.status = 'submitted';
   await book.save();
 
-  res.status(200).json({
-    message: 'Book submitted for review',
-    id: bookId,
-    status: 'submitted'
-  });
+  res.status(200).json({ message: 'Book submitted for review', id: bookId, status: 'submitted' });
 });
 
-// ─── Publish Book ─────────────────────────────────────────────────────────────
+// ─── Publish Book (set visibility after admin approval) ───────────────────────
 
 export const publishBook = asyncHandler(async (req: Request, res: Response) => {
   const { bookId } = req.params;
@@ -427,16 +443,12 @@ export const publishBook = asyncHandler(async (req: Request, res: Response) => {
   const book = await Book.findOne({ _id: bookId, authorId: uid(req) });
   if (!book) throw ApiError.notFound('Book not found');
 
-  // Only admin-approved books can be published via writer endpoint
-  // (Admin approval sets status to 'published' directly — see adminControllers)
-  // This endpoint handles visibility/platform choice after approval
   if (book.status !== 'published') {
-    throw ApiError.forbidden('Only approved books can be published');
+    throw ApiError.forbidden('Only admin-approved books can have their visibility changed here.');
   }
 
   const { visibility } = req.body as { visibility?: 'public' | 'private' };
   if (visibility) book.visibility = visibility;
-
   await book.save();
 
   res.status(200).json({
@@ -453,96 +465,71 @@ export const getWriterProfile = asyncHandler(async (req: Request, res: Response)
   const authed = req as AuthedRequest;
   const authorId = uid(req);
 
-  const [totalBooks, totalWords, daysActive, badgeCount] = await Promise.all([
-    Book.countDocuments({ authorId }),
-    Book.aggregate([
-      { $match: { authorId: new mongoose.Types.ObjectId(authorId.toString()) } },
-      { $group: { _id: null, total: { $sum: '$totalWords' } } }
-    ]),
-    // Days active = distinct days with reading events
-    ReadingEvent.aggregate([
-      { $match: { userId: new mongoose.Types.ObjectId(authorId.toString()) } },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$occurredAt' } }
-        }
-      },
-      { $count: 'total' }
-    ]),
-    UserBadge.countDocuments({ userId: authorId })
-  ]);
+  // Fetch book IDs once — reuse for all sub-queries (fixes N+1)
+  const bookIds = await Book.distinct('_id', { authorId });
+  const authorObjectId = new mongoose.Types.ObjectId(authorId.toString());
 
-  // Writing goal progress (words written today / this week / this month)
   const now = new Date();
-  const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfWeek = new Date(startOfDay);
+  const startOfDay   = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfWeek  = new Date(startOfDay);
   startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
   const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-  const [dailyWords, weeklyWords, monthlyWords] = await Promise.all([
+  const [
+    totalBooks, totalWordsAgg, daysActiveAgg, badgeCount,
+    dailyWordsAgg, weeklyWordsAgg, monthlyWordsAgg
+  ] = await Promise.all([
+    Book.countDocuments({ authorId }),
+    Book.aggregate([
+      { $match: { authorId: authorObjectId } },
+      { $group: { _id: null, total: { $sum: '$totalWords' } } }
+    ]),
+    ReadingEvent.aggregate([
+      { $match: { userId: authorObjectId } },
+      { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$occurredAt' } } } },
+      { $count: 'total' }
+    ]),
+    UserBadge.countDocuments({ userId: authorId }),
     Chapter.aggregate([
-      {
-        $match: {
-          bookId: { $in: await Book.distinct('_id', { authorId }) },
-          createdAt: { $gte: startOfDay }
-        }
-      },
+      { $match: { bookId: { $in: bookIds }, createdAt: { $gte: startOfDay } } },
       { $group: { _id: null, total: { $sum: '$wordCount' } } }
     ]),
     Chapter.aggregate([
-      {
-        $match: {
-          bookId: { $in: await Book.distinct('_id', { authorId }) },
-          createdAt: { $gte: startOfWeek }
-        }
-      },
+      { $match: { bookId: { $in: bookIds }, createdAt: { $gte: startOfWeek } } },
       { $group: { _id: null, total: { $sum: '$wordCount' } } }
     ]),
     Chapter.aggregate([
-      {
-        $match: {
-          bookId: { $in: await Book.distinct('_id', { authorId }) },
-          createdAt: { $gte: startOfMonth }
-        }
-      },
+      { $match: { bookId: { $in: bookIds }, createdAt: { $gte: startOfMonth } } },
       { $group: { _id: null, total: { $sum: '$wordCount' } } }
     ])
   ]);
 
   const goals = authed.currentUser.writingGoals ?? { daily: 500, weekly: 3000, monthly: 10000 };
+  const pct = (written: number, goal: number) => Math.min(100, Math.round((written / goal) * 100));
 
   res.status(200).json({
     profile: toUserDTO(authed.currentUser),
     stats: {
       totalProjects: totalBooks,
-      totalWords: totalWords[0]?.total ?? 0,
-      daysActive: daysActive[0]?.total ?? 0,
+      totalWords: totalWordsAgg[0]?.total ?? 0,
+      daysActive: daysActiveAgg[0]?.total ?? 0,
       badgesEarned: badgeCount
     },
     writingGoals: {
       daily: {
         goal: goals.daily,
-        written: dailyWords[0]?.total ?? 0,
-        percentComplete: Math.min(
-          100,
-          Math.round(((dailyWords[0]?.total ?? 0) / goals.daily) * 100)
-        )
+        written: dailyWordsAgg[0]?.total ?? 0,
+        percentComplete: pct(dailyWordsAgg[0]?.total ?? 0, goals.daily)
       },
       weekly: {
         goal: goals.weekly,
-        written: weeklyWords[0]?.total ?? 0,
-        percentComplete: Math.min(
-          100,
-          Math.round(((weeklyWords[0]?.total ?? 0) / goals.weekly) * 100)
-        )
+        written: weeklyWordsAgg[0]?.total ?? 0,
+        percentComplete: pct(weeklyWordsAgg[0]?.total ?? 0, goals.weekly)
       },
       monthly: {
         goal: goals.monthly,
-        written: monthlyWords[0]?.total ?? 0,
-        percentComplete: Math.min(
-          100,
-          Math.round(((monthlyWords[0]?.total ?? 0) / goals.monthly) * 100)
-        )
+        written: monthlyWordsAgg[0]?.total ?? 0,
+        percentComplete: pct(monthlyWordsAgg[0]?.total ?? 0, goals.monthly)
       }
     }
   });
@@ -552,13 +539,11 @@ export const getWriterProfile = asyncHandler(async (req: Request, res: Response)
 
 export const getWriterAnalytics = asyncHandler(async (req: Request, res: Response) => {
   const authorId = uid(req);
-  const bookIds = await Book.distinct('_id', { authorId });
-  const bookObjectIds = bookIds.map(
-    (id) => new mongoose.Types.ObjectId(id.toString())
-  );
+  // Cap at 200 books for memory safety
+  const bookIds = await Book.distinct('_id', { authorId }).then((ids) => ids.slice(0, 200));
+  const bookObjectIds = bookIds.map((id) => new mongoose.Types.ObjectId(id.toString()));
 
-  const [totalViews, totalReviews, avgRating, bookBreakdown] = await Promise.all([
-    // Proxy "views" as reading events for author's books
+  const [totalViews, totalReviews, avgRatingAgg, bookBreakdown] = await Promise.all([
     ReadingEvent.countDocuments({ bookId: { $in: bookObjectIds } }),
     Review.countDocuments({ bookId: { $in: bookObjectIds }, status: 'active' }),
     Review.aggregate([
@@ -574,7 +559,7 @@ export const getWriterAnalytics = asyncHandler(async (req: Request, res: Respons
     overview: {
       totalViews,
       totalReviews,
-      averageRating: avgRating[0] ? Math.round(avgRating[0].avg * 10) / 10 : 0,
+      averageRating: avgRatingAgg[0] ? Math.round(avgRatingAgg[0].avg * 10) / 10 : 0,
       totalBooks: bookIds.length
     },
     books: bookBreakdown.map((b) => ({

@@ -1,8 +1,11 @@
-import express, { RequestHandler } from 'express';
-import mongoose from 'mongoose';
 import * as dotenv from 'dotenv';
 dotenv.config();
 
+// Config must be imported after dotenv.config() — it validates env vars at import time
+import { MONGO_URI, PORT, ALLOWED_ORIGINS, IS_PRODUCTION } from './config';
+
+import express from 'express';
+import mongoose from 'mongoose';
 import helmet from 'helmet';
 import cors from 'cors';
 import compression from 'compression';
@@ -21,19 +24,12 @@ import readerRoutes from './routes/readerRoutes';
 import writerRoutes from './routes/writerRoutes';
 import adminRoutes from './routes/adminRoutes';
 
-// ─── Environment validation ───────────────────────────────────────────────────
-
-const MONGO_URI = process.env.MONGO_URI;
-if (!MONGO_URI) throw new Error('MONGO_URI environment variable is missing');
-
-const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
-if (!CLERK_SECRET_KEY) throw new Error('CLERK_SECRET_KEY environment variable is missing');
-
-const PORT = process.env.PORT ?? 5000;
-
-// ─── App ──────────────────────────────────────────────────────────────────────
-
 const app = express();
+
+// ─── Trust proxy ──────────────────────────────────────────────────────────────
+// Required so rate limiters use the real client IP behind a reverse proxy
+// (nginx, AWS ALB, Render, Railway, etc.)
+app.set('trust proxy', 1);
 
 // ─── Security middleware ──────────────────────────────────────────────────────
 
@@ -41,9 +37,10 @@ app.use(helmet());
 
 app.use(
   cors({
-    origin: process.env.ALLOWED_ORIGINS?.split(',') ?? '*',
+    origin: ALLOWED_ORIGINS,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    credentials: true
   })
 );
 
@@ -52,13 +49,13 @@ app.use(globalLimiter);
 app.use(compression());
 app.use(express.json({ limit: '2mb' }));
 
-// ─── API Docs ─────────────────────────────────────────────────────────────────
-
-const swaggerDocument = YAML.load('./docs/openapi.yaml');
-app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+// ─── API Docs (disabled in production) ───────────────────────────────────────
+if (!IS_PRODUCTION) {
+  const swaggerDocument = YAML.load('./docs/openapi.yaml');
+  app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerDocument));
+}
 
 // ─── Health check ─────────────────────────────────────────────────────────────
-
 app.get('/health', (_req, res) => {
   res.status(200).json({
     status: 'ok',
@@ -68,41 +65,57 @@ app.get('/health', (_req, res) => {
 });
 
 // ─── Routes ───────────────────────────────────────────────────────────────────
-
 app.use('/', rootRoutes);
-
-// Auth & user public profiles
 app.use('/api/v1', authRoutes);
-
-// Reader home
 app.use('/api/v1/home', homeRoutes);
 app.use('/api/v1/books', bookRoutes);
 app.use('/api/v1', readerRoutes);
-
-// Writer — writer + admin role
 app.use('/api/v1/writer', writerRoutes);
-
-// Admin — admin role only
 app.use('/api/v1/admin', adminRoutes);
 
-// ─── Global error handler (must be last) ─────────────────────────────────────
+// ─── 404 — unknown routes ─────────────────────────────────────────────────────
+app.use((_req, res) => {
+  res.status(404).json({ message: 'Not found', code: 'NOT_FOUND' });
+});
 
+// ─── Global error handler ─────────────────────────────────────────────────────
 app.use(errorHandler);
 
 // ─── Database + Server ────────────────────────────────────────────────────────
+let server: ReturnType<typeof app.listen>;
 
 mongoose
   .connect(MONGO_URI)
   .then(() => {
     console.log('[DB] MongoDB connected');
-    app.listen(PORT, () => {
-      console.log(`[SERVER] API running on port ${PORT}`);
-      console.log(`[DOCS]   http://localhost:${PORT}/docs`);
+    server = app.listen(PORT, () => {
+      console.log(`[SERVER] API running on port ${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`);
+      if (!IS_PRODUCTION) {
+        console.log(`[DOCS]   http://localhost:${PORT}/docs`);
+      }
     });
   })
   .catch((err: Error) => {
     console.error('[DB] Connection failed:', err.message);
     process.exit(1);
   });
+
+// ─── Graceful shutdown ────────────────────────────────────────────────────────
+const shutdown = async (signal: string) => {
+  console.log(`[SHUTDOWN] ${signal} received — closing server gracefully`);
+  server?.close(async () => {
+    await mongoose.connection.close();
+    console.log('[SHUTDOWN] MongoDB connection closed');
+    process.exit(0);
+  });
+  // Force exit after 10s if draining takes too long
+  setTimeout(() => {
+    console.error('[SHUTDOWN] Timeout — forcing exit');
+    process.exit(1);
+  }, 10_000).unref();
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT',  () => shutdown('SIGINT'));
 
 export default app;

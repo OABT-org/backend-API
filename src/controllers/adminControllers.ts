@@ -11,8 +11,35 @@ import { AuthedRequest } from '../middleware/requireAuth';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/apiError';
 import { buildPagination, paginationSkip } from '../utils/pagination';
+import { z } from 'zod';
 
-// ─── Internal: write audit log ───────────────────────────────────────────────
+// ─── Inline validation schemas (admin-specific) ───────────────────────────────
+
+const userStatusSchema = z.object({
+  status: z.enum(['active', 'suspended', 'deleted']),
+  reason: z.string().max(500).optional()
+});
+
+const bookModerateSchema = z.object({
+  status:     z.enum(['published', 'rejected', 'archived']).optional(),
+  isFeatured: z.boolean().optional(),
+  reason:     z.string().max(500).optional()
+}).refine((d) => d.status !== undefined || d.isFeatured !== undefined, {
+  message: 'At least one of status or isFeatured must be provided'
+});
+
+const reportModerateSchema = z.object({
+  status:     z.enum(['under_review', 'resolved', 'dismissed']),
+  resolution: z.string().max(1000).optional()
+});
+
+// ─── Escape special regex characters to prevent ReDoS ────────────────────────
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// ─── Internal: write audit log ────────────────────────────────────────────────
 
 async function audit(
   actorId: mongoose.Types.ObjectId,
@@ -22,7 +49,7 @@ async function audit(
   before?: Record<string, unknown>,
   after?: Record<string, unknown>,
   reason?: string
-) {
+): Promise<void> {
   await AuditLog.create({ actorId, action, targetType, targetId, before, after, reason });
 }
 
@@ -61,22 +88,28 @@ export const getDashboard = asyncHandler(async (_req: Request, res: Response) =>
 
 export const getUsers = asyncHandler(async (req: Request, res: Response) => {
   const { q, role, status, page = '1', limit = '20' } = req.query as Record<string, string>;
-  const pageNum = Math.max(1, parseInt(page));
+  const pageNum  = Math.max(1, parseInt(page));
   const limitNum = Math.min(50, Math.max(1, parseInt(limit)));
+
   const filter: Record<string, unknown> = {};
-  if (role) filter.role = role;
+  if (role)   filter.role   = role;
   if (status) filter.status = status;
-  if (q) filter.$or = [
-    { name: { $regex: q, $options: 'i' } },
-    { email: { $regex: q, $options: 'i' } },
-    { username: { $regex: q, $options: 'i' } }
-  ];
+  if (q) {
+    const safe = escapeRegex(q.substring(0, 100));
+    filter.$or = [
+      { name:     { $regex: safe, $options: 'i' } },
+      { email:    { $regex: safe, $options: 'i' } },
+      { username: { $regex: safe, $options: 'i' } }
+    ];
+  }
+
   const skip = paginationSkip(pageNum, limitNum);
   const [users, total] = await Promise.all([
     User.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum)
       .select('name username email role status createdAt').lean(),
     User.countDocuments(filter)
   ]);
+
   res.status(200).json({
     data: users.map((u) => ({
       id: u._id.toString(), name: u.name, username: u.username,
@@ -89,12 +122,15 @@ export const getUsers = asyncHandler(async (req: Request, res: Response) => {
 export const getUserDetail = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
   if (!mongoose.isValidObjectId(id)) throw ApiError.badRequest('Invalid user ID', 'INVALID_ID');
+
   const user = await User.findById(id).lean();
   if (!user) throw ApiError.notFound('User not found');
+
   const [bookCount, subCount] = await Promise.all([
     Book.countDocuments({ authorId: id }),
     Subscription.countDocuments({ userId: id })
   ]);
+
   res.status(200).json({
     id: user._id.toString(), name: user.name, username: user.username,
     email: user.email, role: user.role, status: user.status,
@@ -107,18 +143,34 @@ export const getUserDetail = asyncHandler(async (req: Request, res: Response) =>
 export const updateUserStatus = asyncHandler(async (req: Request, res: Response) => {
   const actor = (req as AuthedRequest).currentUser;
   const { id } = req.params;
-  const { status, reason } = req.body as { status: string; reason?: string };
   if (!mongoose.isValidObjectId(id)) throw ApiError.badRequest('Invalid user ID', 'INVALID_ID');
-  const allowed = ['active', 'suspended', 'deleted'];
-  if (!allowed.includes(status)) throw ApiError.badRequest('Invalid status', 'INVALID_STATUS');
+
+  // Validate body
+  const parsed = userStatusSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const details: Record<string, string> = {};
+    parsed.error.issues.forEach((e) => { details[e.path.join('.')] = e.message; });
+    throw ApiError.badRequest('Validation failed', 'VALIDATION_ERROR', details);
+  }
+  const { status, reason } = parsed.data;
+
   const user = await User.findById(id);
   if (!user) throw ApiError.notFound('User not found');
-  if (user.role === 'admin') throw ApiError.forbidden('Cannot modify another admin');
+
+  // Cannot modify another admin
+  if (user.role === 'admin') throw ApiError.forbidden('Cannot modify another admin account');
+
+  // Cannot modify yourself
+  if (user._id.equals(actor._id)) {
+    throw ApiError.forbidden('Cannot modify your own account status');
+  }
+
   const before = { status: user.status };
-  user.status = status as 'active' | 'suspended' | 'deleted';
+  user.status = status;
   await user.save();
-  await audit(actor._id, `USER_${status.toUpperCase()}`, 'user',
-    user._id, before, { status }, reason);
+
+  await audit(actor._id, `USER_${status.toUpperCase()}`, 'user', user._id, before, { status }, reason);
+
   res.status(200).json({ id: user._id.toString(), status: user.status });
 });
 
@@ -126,18 +178,21 @@ export const updateUserStatus = asyncHandler(async (req: Request, res: Response)
 
 export const getAdminBooks = asyncHandler(async (req: Request, res: Response) => {
   const { q, status, genre, page = '1', limit = '20' } = req.query as Record<string, string>;
-  const pageNum = Math.max(1, parseInt(page));
+  const pageNum  = Math.max(1, parseInt(page));
   const limitNum = Math.min(50, Math.max(1, parseInt(limit)));
+
   const filter: Record<string, unknown> = {};
   if (status) filter.status = status;
-  if (genre) filter.genres = { $in: [genre] };
-  if (q) filter.$text = { $search: q };
+  if (genre)  filter.genres = { $in: [genre] };
+  if (q)      filter.$text  = { $search: q };
+
   const skip = paginationSkip(pageNum, limitNum);
   const [books, total] = await Promise.all([
     Book.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum)
       .select('title status genres averageRating reviewCount authorId isFeatured createdAt').lean(),
     Book.countDocuments(filter)
   ]);
+
   res.status(200).json({
     data: books.map((b) => ({
       id: b._id.toString(), title: b.title, status: b.status,
@@ -152,23 +207,47 @@ export const getAdminBooks = asyncHandler(async (req: Request, res: Response) =>
 export const moderateBook = asyncHandler(async (req: Request, res: Response) => {
   const actor = (req as AuthedRequest).currentUser;
   const { id } = req.params;
-  const { status, reason, isFeatured } = req.body as {
-    status?: string; reason?: string; isFeatured?: boolean;
-  };
   if (!mongoose.isValidObjectId(id)) throw ApiError.badRequest('Invalid book ID', 'INVALID_ID');
+
+  // Validate body
+  const parsed = bookModerateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const details: Record<string, string> = {};
+    parsed.error.issues.forEach((e) => { details[e.path.join('.')] = e.message; });
+    throw ApiError.badRequest('Validation failed', 'VALIDATION_ERROR', details);
+  }
+  const { status, reason, isFeatured } = parsed.data;
+
   const book = await Book.findById(id);
   if (!book) throw ApiError.notFound('Book not found');
-  const allowed = ['published', 'rejected', 'archived'];
+
   const before: Record<string, unknown> = { status: book.status, isFeatured: book.isFeatured };
-  if (status && allowed.includes(status)) {
-    book.status = status as 'published' | 'rejected' | 'archived';
+
+  // Build a descriptive action for the audit log
+  const actionParts: string[] = [];
+
+  if (status) {
+    book.status = status;
     if (status === 'published') book.publishedAt = new Date();
     if (status === 'rejected' && reason) book.rejectionReason = reason;
+    actionParts.push(`STATUS_${status.toUpperCase()}`);
   }
-  if (isFeatured !== undefined) book.isFeatured = isFeatured;
+  if (isFeatured !== undefined) {
+    book.isFeatured = isFeatured;
+    actionParts.push(isFeatured ? 'FEATURED' : 'UNFEATURED');
+  }
+
   await book.save();
-  await audit(actor._id, `BOOK_${(status ?? 'UPDATED').toUpperCase()}`, 'book',
-    book._id, before, { status, isFeatured }, reason);
+  await audit(
+    actor._id,
+    `BOOK_${actionParts.join('_')}`,
+    'book',
+    book._id,
+    before,
+    { status, isFeatured },
+    reason
+  );
+
   res.status(200).json({
     id: book._id.toString(), status: book.status,
     isFeatured: book.isFeatured, rejectionReason: book.rejectionReason
@@ -179,17 +258,20 @@ export const moderateBook = asyncHandler(async (req: Request, res: Response) => 
 
 export const getReports = asyncHandler(async (req: Request, res: Response) => {
   const { status, targetType, page = '1', limit = '20' } = req.query as Record<string, string>;
-  const pageNum = Math.max(1, parseInt(page));
+  const pageNum  = Math.max(1, parseInt(page));
   const limitNum = Math.min(50, Math.max(1, parseInt(limit)));
+
   const filter: Record<string, unknown> = {};
-  if (status) filter.status = status;
+  if (status)     filter.status     = status;
   if (targetType) filter.targetType = targetType;
+
   const skip = paginationSkip(pageNum, limitNum);
   const [reports, total] = await Promise.all([
     Report.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum)
       .populate('reporterId', 'name username').lean(),
     Report.countDocuments(filter)
   ]);
+
   res.status(200).json({
     data: reports.map((r) => {
       const reporter = r.reporterId as unknown as Record<string, unknown>;
@@ -197,8 +279,10 @@ export const getReports = asyncHandler(async (req: Request, res: Response) => {
         id: r._id.toString(), targetType: r.targetType, targetId: r.targetId?.toString(),
         reason: r.reason, details: r.details, status: r.status, createdAt: r.createdAt,
         reporter: reporter
-          ? { id: (reporter._id as { toString(): string }).toString(),
-              name: reporter.name, username: reporter.username }
+          ? {
+              id: (reporter._id as { toString(): string }).toString(),
+              name: reporter.name, username: reporter.username
+            }
           : null
       };
     }),
@@ -209,19 +293,29 @@ export const getReports = asyncHandler(async (req: Request, res: Response) => {
 export const moderateReport = asyncHandler(async (req: Request, res: Response) => {
   const actor = (req as AuthedRequest).currentUser;
   const { id } = req.params;
-  const { status, resolution } = req.body as { status: string; resolution?: string };
   if (!mongoose.isValidObjectId(id)) throw ApiError.badRequest('Invalid report ID', 'INVALID_ID');
+
+  // Validate body
+  const parsed = reportModerateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const details: Record<string, string> = {};
+    parsed.error.issues.forEach((e) => { details[e.path.join('.')] = e.message; });
+    throw ApiError.badRequest('Validation failed', 'VALIDATION_ERROR', details);
+  }
+  const { status, resolution } = parsed.data;
+
   const report = await Report.findById(id);
   if (!report) throw ApiError.notFound('Report not found');
-  const allowed = ['under_review', 'resolved', 'dismissed'];
-  if (!allowed.includes(status)) throw ApiError.badRequest('Invalid status', 'INVALID_STATUS');
+
   const before = { status: report.status };
-  report.status = status as 'under_review' | 'resolved' | 'dismissed';
+  report.status      = status;
   report.moderatorId = actor._id;
   if (resolution) report.resolution = resolution;
   await report.save();
+
   await audit(actor._id, `REPORT_${status.toUpperCase()}`, 'report',
     report._id, before, { status, resolution });
+
   res.status(200).json({ id: report._id.toString(), status: report.status });
 });
 
@@ -267,17 +361,21 @@ export const getAdminAnalytics = asyncHandler(async (_req: Request, res: Respons
 
 export const getAuditLogs = asyncHandler(async (req: Request, res: Response) => {
   const { action, targetType, page = '1', limit = '20' } = req.query as Record<string, string>;
-  const pageNum = Math.max(1, parseInt(page));
+  const pageNum  = Math.max(1, parseInt(page));
   const limitNum = Math.min(50, Math.max(1, parseInt(limit)));
+
   const filter: Record<string, unknown> = {};
-  if (action) filter.action = { $regex: action, $options: 'i' };
-  if (targetType) filter.targetType = targetType;
+  // Use exact prefix match instead of open regex to prevent ReDoS
+  if (action)     filter.action     = { $regex: `^${escapeRegex(action.substring(0, 50))}`, $options: 'i' };
+  if (targetType) filter.targetType = targetType; // enum field — no regex needed
+
   const skip = paginationSkip(pageNum, limitNum);
   const [logs, total] = await Promise.all([
     AuditLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limitNum)
       .populate('actorId', 'name username').lean(),
     AuditLog.countDocuments(filter)
   ]);
+
   res.status(200).json({
     data: logs.map((l) => {
       const actor = l.actorId as unknown as Record<string, unknown>;
@@ -286,8 +384,10 @@ export const getAuditLogs = asyncHandler(async (req: Request, res: Response) => 
         targetId: l.targetId?.toString(), reason: l.reason,
         before: l.before, after: l.after, createdAt: l.createdAt,
         actor: actor
-          ? { id: (actor._id as { toString(): string }).toString(),
-              name: actor.name, username: actor.username }
+          ? {
+              id: (actor._id as { toString(): string }).toString(),
+              name: actor.name, username: actor.username
+            }
           : null
       };
     }),

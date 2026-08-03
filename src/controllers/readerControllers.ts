@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import Bookmark from '../models/Bookmark';
 import Favourite from '../models/Favourite';
 import Book from '../models/Book';
+import Chapter from '../models/Chapter';
 import ReadingProgress from '../models/ReadingProgress';
 import ReadingEvent from '../models/ReadingEvent';
 import Notification from '../models/Notification';
@@ -17,8 +18,6 @@ import { buildPagination, paginationSkip } from '../utils/pagination';
 import { toUserDTO } from '../utils/userDTO';
 import { BatchReadingEventsInput } from '../validation/readingEvent.schemas';
 
-// ─── Shared helper ────────────────────────────────────────────────────────────
-
 function uid(req: Request) {
   return (req as AuthedRequest).currentUser._id;
 }
@@ -26,16 +25,16 @@ function uid(req: Request) {
 // ─── BOOKMARKS ────────────────────────────────────────────────────────────────
 
 export const getBookmarks = asyncHandler(async (req: Request, res: Response) => {
-  const page = Math.max(1, parseInt(req.query.page as string) || 1);
+  const page  = Math.max(1, parseInt(req.query.page  as string) || 1);
   const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
-  const skip = paginationSkip(page, limit);
+  const skip  = paginationSkip(page, limit);
 
   const [bookmarks, total] = await Promise.all([
     Bookmark.find({ userId: uid(req) })
       .sort({ updatedAt: -1 })
       .skip(skip)
       .limit(limit)
-      .populate('bookId', 'title coverImage slug genres averageRating accessTier')
+      .populate('bookId',    'title coverImage slug genres averageRating accessTier')
       .populate('chapterId', 'title chapterNumber')
       .lean(),
     Bookmark.countDocuments({ userId: uid(req) })
@@ -43,7 +42,7 @@ export const getBookmarks = asyncHandler(async (req: Request, res: Response) => 
 
   res.status(200).json({
     data: bookmarks.map((b) => {
-      const book = b.bookId as unknown as Record<string, unknown>;
+      const book    = b.bookId    as unknown as Record<string, unknown>;
       const chapter = b.chapterId as unknown as Record<string, unknown> | null;
       return {
         id: b._id.toString(),
@@ -80,12 +79,22 @@ export const addBookmark = asyncHandler(async (req: Request, res: Response) => {
 
   const { chapterId, position } = req.body as { chapterId?: string; position?: number };
 
+  // Validate chapterId if provided
+  if (chapterId !== undefined) {
+    if (!mongoose.isValidObjectId(chapterId)) {
+      throw ApiError.badRequest('Invalid chapterId', 'INVALID_ID');
+    }
+    const chapterExists = await Chapter.exists({ _id: chapterId, bookId }).lean();
+    if (!chapterExists) throw ApiError.notFound('Chapter not found');
+  }
+
+  // Validate position
+  if (position !== undefined && (typeof position !== 'number' || position < 0)) {
+    throw ApiError.badRequest('position must be a non-negative number', 'INVALID_POSITION');
+  }
+
   const bookmark = await Bookmark.findOneAndUpdate(
-    {
-      userId: uid(req),
-      bookId,
-      chapterId: chapterId ?? null
-    },
+    { userId: uid(req), bookId, chapterId: chapterId ?? null },
     { position: position ?? 0 },
     { upsert: true, new: true }
   );
@@ -103,7 +112,16 @@ export const removeBookmark = asyncHandler(async (req: Request, res: Response) =
   const { bookId } = req.params;
   if (!mongoose.isValidObjectId(bookId)) throw ApiError.badRequest('Invalid book ID', 'INVALID_ID');
 
-  const result = await Bookmark.deleteOne({ userId: uid(req), bookId });
+  // Include chapterId filter if provided in query so the correct bookmark is removed
+  const chapterId = req.query.chapterId as string | undefined;
+
+  const filter: Record<string, unknown> = { userId: uid(req), bookId };
+  if (chapterId) {
+    if (!mongoose.isValidObjectId(chapterId)) throw ApiError.badRequest('Invalid chapterId', 'INVALID_ID');
+    filter.chapterId = chapterId;
+  }
+
+  const result = await Bookmark.deleteOne(filter);
   if (result.deletedCount === 0) throw ApiError.notFound('Bookmark not found');
 
   res.status(204).send();
@@ -112,9 +130,9 @@ export const removeBookmark = asyncHandler(async (req: Request, res: Response) =
 // ─── FAVOURITES ───────────────────────────────────────────────────────────────
 
 export const getFavourites = asyncHandler(async (req: Request, res: Response) => {
-  const page = Math.max(1, parseInt(req.query.page as string) || 1);
+  const page  = Math.max(1, parseInt(req.query.page  as string) || 1);
   const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
-  const skip = paginationSkip(page, limit);
+  const skip  = paginationSkip(page, limit);
 
   const [favs, total] = await Promise.all([
     Favourite.find({ userId: uid(req) })
@@ -154,10 +172,9 @@ export const toggleFavourite = asyncHandler(async (req: Request, res: Response) 
   const book = await Book.findOne({ _id: bookId, status: 'published' }).lean();
   if (!book) throw ApiError.notFound('Book not found');
 
-  const existing = await Favourite.findOne({ userId: uid(req), bookId });
-
+  const existing = await Favourite.findOne({ userId: uid(req), bookId }).lean();
   if (existing) {
-    await existing.deleteOne();
+    await Favourite.deleteOne({ _id: existing._id });
     res.status(200).json({ isFavourited: false, bookId });
   } else {
     await Favourite.create({ userId: uid(req), bookId });
@@ -182,24 +199,33 @@ export const upsertProgress = asyncHandler(async (req: Request, res: Response) =
     throw ApiError.badRequest('Valid chapterId is required', 'INVALID_ID');
   }
 
+  // Verify the chapter actually belongs to this book
+  const chapter = await Chapter.findOne({ _id: chapterId, bookId }).lean();
+  if (!chapter) throw ApiError.notFound('Chapter not found for this book');
+
+  // Validate numeric inputs
+  if (position !== undefined && (typeof position !== 'number' || position < 0)) {
+    throw ApiError.badRequest('position must be a non-negative number', 'INVALID_INPUT');
+  }
+  if (percentComplete !== undefined &&
+      (typeof percentComplete !== 'number' || percentComplete < 0 || percentComplete > 100)) {
+    throw ApiError.badRequest('percentComplete must be between 0 and 100', 'INVALID_INPUT');
+  }
+
   const progress = await ReadingProgress.findOneAndUpdate(
     { userId: uid(req), bookId },
     {
       $set: {
         chapterId,
-        // Progress is monotonic — only advance, never regress
-        ...(position !== undefined && { position }),
-        ...(percentComplete !== undefined && {
-          percentComplete: Math.min(100, Math.max(0, percentComplete))
-        }),
-        ...(isCompleted !== undefined && { isCompleted }),
+        ...(position        !== undefined && { position }),
+        ...(percentComplete !== undefined && { percentComplete }),
+        ...(isCompleted     !== undefined && { isCompleted }),
         lastReadAt: new Date()
       }
     },
     { upsert: true, new: true }
   );
 
-  // Update streak
   await updateStreak(uid(req));
 
   res.status(200).json({
@@ -217,13 +243,13 @@ export const getContinueReading = asyncHandler(async (req: Request, res: Respons
   const progress = await ReadingProgress.find({ userId: uid(req), isCompleted: false })
     .sort({ lastReadAt: -1 })
     .limit(20)
-    .populate('bookId', 'title coverImage slug genres accessTier')
+    .populate('bookId',   'title coverImage slug genres accessTier')
     .populate('chapterId', 'title chapterNumber')
     .lean();
 
   res.status(200).json({
     data: progress.map((p) => {
-      const book = p.bookId as unknown as Record<string, unknown>;
+      const book    = p.bookId    as unknown as Record<string, unknown>;
       const chapter = p.chapterId as unknown as Record<string, unknown>;
       return {
         id: p._id.toString(),
@@ -254,7 +280,6 @@ export const getContinueReading = asyncHandler(async (req: Request, res: Respons
 export const ingestReadingEvents = asyncHandler(async (req: Request, res: Response) => {
   const { events } = req.body as BatchReadingEventsInput;
   const userId = uid(req);
-
   const results = { accepted: 0, duplicate: 0, invalid: 0 };
 
   await Promise.all(
@@ -266,17 +291,16 @@ export const ingestReadingEvents = asyncHandler(async (req: Request, res: Respon
         }
         await ReadingEvent.create({
           userId,
-          bookId: e.bookId,
-          chapterId: e.chapterId,
-          eventType: e.eventType,
+          bookId:         e.bookId,
+          chapterId:      e.chapterId,
+          eventType:      e.eventType,
           durationSeconds: e.durationSeconds,
-          wordsRead: e.wordsRead,
+          wordsRead:      e.wordsRead,
           idempotencyKey: e.idempotencyKey,
-          occurredAt: new Date(e.occurredAt)
+          occurredAt:     new Date(e.occurredAt)
         });
         results.accepted++;
       } catch (err: unknown) {
-        // Duplicate idempotency key → E11000
         const mongoErr = err as { code?: number };
         if (mongoErr.code === 11000) {
           results.duplicate++;
@@ -287,10 +311,7 @@ export const ingestReadingEvents = asyncHandler(async (req: Request, res: Respon
     })
   );
 
-  res.status(200).json({
-    message: 'Events processed',
-    results
-  });
+  res.status(200).json({ message: 'Events processed', results });
 });
 
 // ─── READING ANALYTICS ────────────────────────────────────────────────────────
@@ -299,9 +320,18 @@ export const getReadingAnalytics = asyncHandler(async (req: Request, res: Respon
   const userId = uid(req);
   const { from, to } = req.query as { from?: string; to?: string };
 
+  // Validate date strings before handing to Mongo
   const dateFilter: Record<string, Date> = {};
-  if (from) dateFilter.$gte = new Date(from);
-  if (to) dateFilter.$lte = new Date(to);
+  if (from) {
+    const d = new Date(from);
+    if (isNaN(d.getTime())) throw ApiError.badRequest('Invalid from date', 'INVALID_DATE');
+    dateFilter.$gte = d;
+  }
+  if (to) {
+    const d = new Date(to);
+    if (isNaN(d.getTime())) throw ApiError.badRequest('Invalid to date', 'INVALID_DATE');
+    dateFilter.$lte = d;
+  }
 
   const matchStage: Record<string, unknown> = {
     userId: new mongoose.Types.ObjectId(userId.toString())
@@ -309,23 +339,19 @@ export const getReadingAnalytics = asyncHandler(async (req: Request, res: Respon
   if (Object.keys(dateFilter).length) matchStage.occurredAt = dateFilter;
 
   const [totalSeconds, completedBooks, completedChapters, dailyActivity] = await Promise.all([
-    // Total reading time
     ReadingEvent.aggregate([
       { $match: { ...matchStage, eventType: 'session_end' } },
       { $group: { _id: null, total: { $sum: '$durationSeconds' } } }
     ]),
-    // Completed books
     ReadingEvent.countDocuments({ ...matchStage, eventType: 'book_complete' }),
-    // Completed chapters
     ReadingEvent.countDocuments({ ...matchStage, eventType: 'chapter_complete' }),
-    // Daily activity (for chart)
     ReadingEvent.aggregate([
       { $match: matchStage },
       {
         $group: {
           _id: { $dateToString: { format: '%Y-%m-%d', date: '$occurredAt' } },
           durationSeconds: { $sum: '$durationSeconds' },
-          wordsRead: { $sum: '$wordsRead' }
+          wordsRead:       { $sum: '$wordsRead' }
         }
       },
       { $sort: { _id: 1 } }
@@ -334,12 +360,12 @@ export const getReadingAnalytics = asyncHandler(async (req: Request, res: Respon
 
   res.status(200).json({
     totalReadingTimeSeconds: totalSeconds[0]?.total ?? 0,
-    booksCompleted: completedBooks,
+    booksCompleted:   completedBooks,
     chaptersCompleted: completedChapters,
     dailyActivity: dailyActivity.map((d: { _id: string; durationSeconds: number; wordsRead: number }) => ({
       date: d._id,
       durationSeconds: d.durationSeconds ?? 0,
-      wordsRead: d.wordsRead ?? 0
+      wordsRead:       d.wordsRead       ?? 0
     }))
   });
 });
@@ -382,16 +408,12 @@ export const getMyProfile = asyncHandler(async (req: Request, res: Response) => 
 
 export const getNotifications = asyncHandler(async (req: Request, res: Response) => {
   const userId = uid(req);
-  const page = Math.max(1, parseInt(req.query.page as string) || 1);
-  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
-  const skip = paginationSkip(page, limit);
+  const page   = Math.max(1, parseInt(req.query.page  as string) || 1);
+  const limit  = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20));
+  const skip   = paginationSkip(page, limit);
 
   const [notifications, total] = await Promise.all([
-    Notification.find({ userId })
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
+    Notification.find({ userId }).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
     Notification.countDocuments({ userId })
   ]);
 
@@ -431,19 +453,15 @@ export const markAllNotificationsRead = asyncHandler(async (req: Request, res: R
 
 export const getStreak = asyncHandler(async (req: Request, res: Response) => {
   const userId = uid(req);
-
   let streak = await Streak.findOne({ userId });
   if (!streak) streak = await Streak.create({ userId });
 
-  // Build calendar: last 90 days with activity flag
   const ninetyDaysAgo = new Date();
   ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
 
-  const activitySet = new Set(
-    streak.activityDates
-      .filter((d) => d >= ninetyDaysAgo)
-      .map((d) => d.toISOString().split('T')[0])
-  );
+  // Only load the last 90 days of activityDates to avoid reading unbounded arrays
+  const recentDates = streak.activityDates.filter((d) => d >= ninetyDaysAgo);
+  const activitySet = new Set(recentDates.map((d) => d.toISOString().split('T')[0]));
 
   const calendar: { date: string; active: boolean }[] = [];
   for (let i = 89; i >= 0; i--) {
@@ -454,8 +472,8 @@ export const getStreak = asyncHandler(async (req: Request, res: Response) => {
   }
 
   res.status(200).json({
-    currentStreak: streak.currentStreak,
-    longestStreak: streak.longestStreak,
+    currentStreak:    streak.currentStreak,
+    longestStreak:    streak.longestStreak,
     lastActivityDate: streak.lastActivityDate,
     calendar
   });
@@ -465,9 +483,8 @@ export const getStreak = asyncHandler(async (req: Request, res: Response) => {
 
 export const getBadges = asyncHandler(async (req: Request, res: Response) => {
   const userId = uid(req);
-
   const [allBadges, earnedBadges] = await Promise.all([
-    Badge.find().lean(),
+    Badge.find().limit(200).lean(),
     UserBadge.find({ userId }).lean()
   ]);
 
@@ -494,7 +511,6 @@ export const getBadges = asyncHandler(async (req: Request, res: Response) => {
 
 export const getSubscription = asyncHandler(async (req: Request, res: Response) => {
   const userId = uid(req);
-
   const subscription = await Subscription.findOne({
     userId,
     status: { $in: ['active', 'trialing', 'past_due', 'cancelled'] }
@@ -514,45 +530,57 @@ export const getSubscription = asyncHandler(async (req: Request, res: Response) 
       plan: subscription.plan,
       status: subscription.status,
       currentPeriodStart: subscription.currentPeriodStart,
-      currentPeriodEnd: subscription.currentPeriodEnd,
-      cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-      entitlements: subscription.entitlements
+      currentPeriodEnd:   subscription.currentPeriodEnd,
+      cancelAtPeriodEnd:  subscription.cancelAtPeriodEnd,
+      entitlements:       subscription.entitlements
     }
   });
 });
 
-// ─── Internal streak updater ─────────────────────────────────────────────────
+// ─── Internal: atomic streak update (fixes race condition) ───────────────────
+// Uses findOneAndUpdate with conditional $inc so concurrent calls are safe.
 
-async function updateStreak(userId: mongoose.Types.ObjectId) {
-  const today = new Date();
-  const todayStr = today.toISOString().split('T')[0];
-
-  let streak = await Streak.findOne({ userId });
-  if (!streak) streak = await Streak.create({ userId });
-
-  const lastStr = streak.lastActivityDate?.toISOString().split('T')[0];
-  if (lastStr === todayStr) return; // already updated today
-
+async function updateStreak(userId: mongoose.Types.ObjectId): Promise<void> {
+  const today     = new Date();
+  const todayStr  = today.toISOString().split('T')[0];
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayStr = yesterday.toISOString().split('T')[0];
 
-  if (lastStr === yesterdayStr) {
-    // Consecutive day — extend streak
-    streak.currentStreak += 1;
-  } else {
-    // Gap — reset streak
-    streak.currentStreak = 1;
+  // Read current state
+  const streak = await Streak.findOne({ userId }).lean();
+  if (!streak) {
+    await Streak.create({ userId });
+    return;
   }
 
-  if (streak.currentStreak > streak.longestStreak) {
-    streak.longestStreak = streak.currentStreak;
-  }
+  const lastStr = streak.lastActivityDate?.toISOString().split('T')[0];
 
-  streak.lastActivityDate = today;
-  if (!streak.activityDates.some((d) => d.toISOString().split('T')[0] === todayStr)) {
-    streak.activityDates.push(today);
-  }
+  // Already recorded today — nothing to do
+  if (lastStr === todayStr) return;
 
-  await streak.save();
+  const isConsecutive = lastStr === yesterdayStr;
+  const newStreak     = isConsecutive ? streak.currentStreak + 1 : 1;
+  const newLongest    = Math.max(streak.longestStreak, newStreak);
+
+  // Atomic update — avoids double-increment race condition
+  // $push with $slice keeps activityDates bounded to last 400 entries (~13 months)
+  await Streak.findOneAndUpdate(
+    { userId, lastActivityDate: streak.lastActivityDate }, // optimistic concurrency check
+    {
+      $set: {
+        currentStreak:    newStreak,
+        longestStreak:    newLongest,
+        lastActivityDate: today
+      },
+      $push: {
+        activityDates: {
+          $each:  [today],
+          $slice: -400    // keep only the 400 most recent dates
+        }
+      }
+    }
+  );
+  // If the update matched 0 docs (another request won the race), that's fine —
+  // the other request already recorded today's activity correctly.
 }
