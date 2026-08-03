@@ -13,6 +13,31 @@ import { BookQueryInput } from '../validation/book.schemas';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+/** Batch-fetch author summaries for a list of authorIds — eliminates N+1 queries */
+async function batchAuthorSummaries(
+  authorIds: unknown[]
+): Promise<Map<string, { id: string; name: string; username: string; avatar: string | null }>> {
+  const uniqueIds = [...new Set(authorIds.map((id) => id?.toString()).filter(Boolean))] as string[];
+  if (!uniqueIds.length) return new Map();
+
+  const authors = await User.find({ _id: { $in: uniqueIds } })
+    .select('name username avatar')
+    .lean();
+
+  return new Map(
+    authors.map((a) => [
+      a._id.toString(),
+      {
+        id: a._id.toString(),
+        name: a.name,
+        username: a.username,
+        avatar: a.avatar ?? null
+      }
+    ])
+  );
+}
+
+/** Single author summary (used where only one book is being fetched) */
 async function authorSummary(authorId: unknown) {
   const author = await User.findById(authorId).select('name username avatar').lean();
   if (!author) return null;
@@ -62,21 +87,22 @@ export const getBooks = asyncHandler(async (req: Request, res: Response) => {
     Book.countDocuments(filter)
   ]);
 
-  const data = await Promise.all(
-    books.map(async (b) => ({
-      id: b._id.toString(),
-      title: b.title,
-      coverImage: b.coverImage,
-      slug: b.slug,
-      description: b.description,
-      averageRating: b.averageRating,
-      reviewCount: b.reviewCount,
-      genres: b.genres,
-      accessTier: b.accessTier,
-      publishedAt: b.publishedAt,
-      author: await authorSummary(b.authorId)
-    }))
-  );
+  // Batch author lookup — one query for all books on the page
+  const authorMap = await batchAuthorSummaries(books.map((b) => b.authorId));
+
+  const data = books.map((b) => ({
+    id: b._id.toString(),
+    title: b.title,
+    coverImage: b.coverImage,
+    slug: b.slug,
+    description: b.description,
+    averageRating: b.averageRating,
+    reviewCount: b.reviewCount,
+    genres: b.genres,
+    accessTier: b.accessTier,
+    publishedAt: b.publishedAt,
+    author: authorMap.get(b.authorId?.toString()) ?? null
+  }));
 
   res.status(200).json({ data, pagination: buildPagination(Number(page), Number(limit), total) });
 });
@@ -118,21 +144,22 @@ export const getRecommendations = asyncHandler(async (req: Request, res: Respons
     .select('title coverImage slug description averageRating reviewCount genres accessTier authorId')
     .lean();
 
-  const data = await Promise.all(
-    books.map(async (b) => ({
-      id: b._id.toString(),
-      title: b.title,
-      coverImage: b.coverImage,
-      slug: b.slug,
-      description: b.description,
-      averageRating: b.averageRating,
-      reviewCount: b.reviewCount,
-      genres: b.genres,
-      accessTier: b.accessTier,
-      reason: genres.length ? 'Based on your favourite genres' : 'Top rated',
-      author: await authorSummary(b.authorId)
-    }))
-  );
+  // Batch author lookup — one query for all recommended books
+  const authorMap = await batchAuthorSummaries(books.map((b) => b.authorId));
+
+  const data = books.map((b) => ({
+    id: b._id.toString(),
+    title: b.title,
+    coverImage: b.coverImage,
+    slug: b.slug,
+    description: b.description,
+    averageRating: b.averageRating,
+    reviewCount: b.reviewCount,
+    genres: b.genres,
+    accessTier: b.accessTier,
+    reason: genres.length ? 'Based on your favourite genres' : 'Top rated',
+    author: authorMap.get(b.authorId?.toString()) ?? null
+  }));
 
   res.status(200).json({ data });
 });

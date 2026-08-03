@@ -37,9 +37,14 @@ app.use(helmet());
 
 app.use(
   cors({
-    origin: ALLOWED_ORIGINS,
+    // In dev ALLOWED_ORIGINS is '*' — credentials: true + '*' is rejected by browsers,
+    // so we use 'origin: true' (reflect request origin) which allows credentials safely.
+    // In production ALLOWED_ORIGINS is a specific list of domains.
+    origin: ALLOWED_ORIGINS === '*' ? true : ALLOWED_ORIGINS,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    // Include all custom headers this API reads or sets
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID', 'x-dev-user-id'],
+    exposedHeaders: ['X-Request-ID'],
     credentials: true
   })
 );
