@@ -1,180 +1,932 @@
 openapi: 3.1.0
 info:
-  title: Own A Book Today API
+  title: Own A Book API
   version: 1.0.0
-  description: API for user onboarding and authentication.
+  description: Backend API for the Own A Book platform.
 servers:
   - url: https://own-a-book-api.onrender.com
   - url: http://localhost:5000
-paths:
-  /health:
-    get:
-      summary: Health check
-      responses:
-        '200':
-          description: API is running.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
-  /api/v1/auth/register:
-    post:
-      summary: Register a new user
-      tags: [Auth]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RegisterRequest'
-      responses:
-        '201':
-          description: Registration successful.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/RegisterResponse'
-        '409':
-          description: Email or username already taken.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Registration failed.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /api/v1/auth/login:
-    post:
-      summary: Authenticate a user
-      tags: [Auth]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
-      responses:
-        '200':
-          description: Login successful.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/LoginResponse'
-        '401':
-          description: Invalid credentials.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: Login failed.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
+tags:
+  - name: Health
+  - name: Auth
+  - name: Home
+  - name: Books
+  - name: Reader
+  - name: Writer
+  - name: Admin
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      bearerFormat: Clerk session token
   schemas:
-    HealthResponse:
+    Error:
       type: object
       properties:
-        status:
-          type: string
-          example: ok
-    RegisterRequest:
-      type: object
-      required: [email, name, username, password]
-      properties:
-        email:
-          type: string
-          format: email
-        name:
-          type: string
-        username:
-          type: string
-        password:
-          type: string
-          format: password
-        role:
-          type: string
-          enum: [reader, writer]
-          default: reader
-        gender:
-          type: string
-          enum: [male, female, prefer_not_to_say]
-        nationality:
-          type: string
-        telephone:
-          type: string
-        dateOfBirth:
-          type: string
-          format: date
-        favoriteGenres:
-          type: array
-          items:
-            type: string
-    RegisterResponse:
+        message: { type: string }
+        code: { type: string }
+        details: { type: object }
+    Pagination:
       type: object
       properties:
-        id:
-          type: string
-        email:
-          type: string
-          format: email
-        username:
-          type: string
-        name:
-          type: string
-        role:
-          type: string
-        gender:
-          type: string
-        favoriteGenres:
-          type: array
-          items:
-            type: string
-        nationality:
-          type: string
-        telephone:
-          type: string
-        dateOfBirth:
-          type: string
-          format: date
-    LoginRequest:
-      type: object
-      required: [emailOrUsername, password]
-      properties:
-        emailOrUsername:
-          type: string
-        password:
-          type: string
-          format: password
-    LoginResponse:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+        hasNextPage: { type: boolean }
+        hasPrevPage: { type: boolean }
+    UserDTO:
       type: object
       properties:
-        token:
-          type: string
-        profile:
-          type: object
-          properties:
-            id:
-              type: string
-            email:
-              type: string
-              format: email
-            username:
-              type: string
-            role:
-              type: string
-    ErrorResponse:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+        username: { type: string }
+        role: { type: string, enum: [reader, writer, admin] }
+        status: { type: string, enum: [active, suspended, deleted] }
+        gender: { type: string, enum: [male, female, prefer_not_to_say] }
+        nationality: { type: string }
+        telephone: { type: string }
+        dateOfBirth: { type: string, format: date }
+        favoriteGenres: { type: array, items: { type: string } }
+        avatar: { type: string }
+        bio: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    BookCard:
       type: object
       properties:
-        message:
-          type: string
+        id: { type: string }
+        title: { type: string }
+        coverImage: { type: string }
+        slug: { type: string }
+        averageRating: { type: number }
+        reviewCount: { type: integer }
+        genres: { type: array, items: { type: string } }
+        accessTier: { type: string, enum: [free, premium] }
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      responses:
+        '200':
+          description: API is running
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string }
+                  timestamp: { type: string }
+                  uptime: { type: integer }
+
+  # ── AUTH ────────────────────────────────────────────────────────────────────
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register with email + password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name, username]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                name: { type: string }
+                username: { type: string }
+                role: { type: string, enum: [reader, writer], default: reader }
+                gender: { type: string, enum: [male, female, prefer_not_to_say] }
+                nationality: { type: string }
+                telephone: { type: string }
+                dateOfBirth: { type: string, format: date }
+                favoriteGenres: { type: array, items: { type: string } }
+      responses:
+        '201':
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserDTO' }
+        '400': { description: Validation error }
+        '409': { description: Email or username taken }
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with email + password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: Login successful — returns profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  profile: { $ref: '#/components/schemas/UserDTO' }
+        '401': { description: Invalid credentials }
+
+  /api/v1/auth/social:
+    post:
+      tags: [Auth]
+      summary: Social login (Google / Facebook via Clerk)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clerkToken]
+              properties:
+                clerkToken: { type: string }
+      responses:
+        '200':
+          description: Social auth successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  profile: { $ref: '#/components/schemas/UserDTO' }
+        '401': { description: Invalid token }
+
+  /api/v1/auth/profile:
+    get:
+      tags: [Auth]
+      summary: Get own profile
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserDTO' }
+        '401': { description: Unauthenticated }
+    patch:
+      tags: [Auth]
+      summary: Update own profile
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                gender: { type: string, enum: [male, female, prefer_not_to_say] }
+                nationality: { type: string }
+                telephone: { type: string }
+                dateOfBirth: { type: string, format: date }
+                favoriteGenres: { type: array, items: { type: string } }
+                avatar: { type: string }
+                bio: { type: string }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserDTO' }
+        '400': { description: Validation / immutable field error }
+    delete:
+      tags: [Auth]
+      summary: Soft-delete own account
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Account deactivated }
+
+  /api/v1/users/{username}:
+    get:
+      tags: [Auth]
+      summary: Public user profile
+      parameters:
+        - in: path
+          name: username
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Public profile }
+        '404': { description: Not found }
+
+  # ── HOME ────────────────────────────────────────────────────────────────────
+  /api/v1/home:
+    get:
+      tags: [Home]
+      summary: Reader home — featured, recommendations, continue reading, micro-learning
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Home feed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  featured:
+                    type: array
+                    items: { $ref: '#/components/schemas/BookCard' }
+                  recommended:
+                    type: array
+                    items: { $ref: '#/components/schemas/BookCard' }
+                  continueReading: { type: array }
+                  microLearning: { type: object }
+
+  # ── BOOKS ───────────────────────────────────────────────────────────────────
+  /api/v1/books:
+    get:
+      tags: [Books]
+      summary: Browse / search catalogue
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+          description: Full-text search
+        - in: query
+          name: genre
+          schema: { type: string }
+        - in: query
+          name: accessTier
+          schema: { type: string, enum: [free, premium] }
+        - in: query
+          name: sort
+          schema: { type: string, enum: [newest, oldest, rating, popular] }
+        - in: query
+          name: page
+          schema: { type: integer, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 20, maximum: 50 }
+      responses:
+        '200':
+          description: Paginated book list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: '#/components/schemas/BookCard' } }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+
+  /api/v1/books/featured:
+    get:
+      tags: [Books]
+      summary: Featured books (cover images + minimal data)
+      responses:
+        '200': { description: Featured list }
+
+  /api/v1/books/recommendations:
+    get:
+      tags: [Books]
+      summary: Personalised recommendations
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Recommendations }
+
+  /api/v1/books/genres:
+    get:
+      tags: [Books]
+      summary: All available genres
+      responses:
+        '200': { description: Genre list }
+
+  /api/v1/books/{bookId}:
+    get:
+      tags: [Books]
+      summary: Book detail (about, author, related, recent reviews)
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Book detail }
+        '404': { description: Not found }
+
+  /api/v1/books/{bookId}/chapters:
+    get:
+      tags: [Books]
+      summary: Chapter list (metadata only, no body content)
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Chapter list with isLocked flag }
+
+  /api/v1/books/{bookId}/chapters/{chapterId}:
+    get:
+      tags: [Books]
+      summary: Read a chapter (body + prev/next navigation)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+        - in: path
+          name: chapterId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Chapter content }
+        '403': { description: Entitlement required }
+
+  /api/v1/books/{bookId}/reviews:
+    get:
+      tags: [Books]
+      summary: Book reviews + rating distribution
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Reviews with rating distribution }
+    post:
+      tags: [Books]
+      summary: Submit a review
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating, body]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                title: { type: string }
+                body: { type: string, minLength: 10 }
+      responses:
+        '201': { description: Review created }
+        '409': { description: Already reviewed }
+
+  /api/v1/books/reviews/{reviewId}:
+    patch:
+      tags: [Books]
+      summary: Edit a review (owner or admin)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: reviewId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated }
+        '403': { description: Forbidden }
+    delete:
+      tags: [Books]
+      summary: Remove a review (owner or admin)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: reviewId
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Removed }
+
+  # ── READER ──────────────────────────────────────────────────────────────────
+  /api/v1/me/profile:
+    get:
+      tags: [Reader]
+      summary: My profile with stats, streak summary, subscription
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Profile + stats }
+
+  /api/v1/me/bookmarks:
+    get:
+      tags: [Reader]
+      summary: My bookmarks
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Bookmark list }
+
+  /api/v1/books/{bookId}/bookmarks:
+    post:
+      tags: [Reader]
+      summary: Add or update bookmark
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Bookmarked }
+    delete:
+      tags: [Reader]
+      summary: Remove bookmark
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Removed }
+
+  /api/v1/me/favourites:
+    get:
+      tags: [Reader]
+      summary: My favourites
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Favourites list }
+
+  /api/v1/books/{bookId}/favourite:
+    put:
+      tags: [Reader]
+      summary: Toggle favourite (idempotent)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Current favourite state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  isFavourited: { type: boolean }
+
+  /api/v1/books/{bookId}/progress:
+    put:
+      tags: [Reader]
+      summary: Update reading progress
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chapterId]
+              properties:
+                chapterId: { type: string }
+                position: { type: integer }
+                percentComplete: { type: number }
+                isCompleted: { type: boolean }
+      responses:
+        '200': { description: Progress updated }
+
+  /api/v1/me/progress:
+    get:
+      tags: [Reader]
+      summary: Continue reading list
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: In-progress books }
+
+  /api/v1/reading-events:
+    post:
+      tags: [Reader]
+      summary: Batch ingest reading events (idempotent)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events]
+              properties:
+                events:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [bookId, chapterId, eventType, idempotencyKey, occurredAt]
+                    properties:
+                      bookId: { type: string }
+                      chapterId: { type: string }
+                      eventType: { type: string, enum: [session_start, session_end, chapter_complete, book_complete] }
+                      durationSeconds: { type: integer }
+                      wordsRead: { type: integer }
+                      idempotencyKey: { type: string }
+                      occurredAt: { type: string, format: date-time }
+      responses:
+        '200': { description: Events processed with accepted/duplicate/invalid counts }
+
+  /api/v1/me/reading-analytics:
+    get:
+      tags: [Reader]
+      summary: Reading analytics (time, books, chapters, daily chart)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: from
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+      responses:
+        '200': { description: Analytics data }
+
+  /api/v1/me/notifications:
+    get:
+      tags: [Reader]
+      summary: My notifications (paginated)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Notification list }
+
+  /api/v1/me/notifications/{id}/read:
+    patch:
+      tags: [Reader]
+      summary: Mark notification as read
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Marked read }
+
+  /api/v1/me/notifications/read-all:
+    post:
+      tags: [Reader]
+      summary: Mark all notifications as read
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: All marked read }
+
+  /api/v1/me/streak:
+    get:
+      tags: [Reader]
+      summary: Reading streak + 90-day calendar
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Streak data }
+
+  /api/v1/me/badges:
+    get:
+      tags: [Reader]
+      summary: Badge catalogue with earned/locked state
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Badge list }
+
+  /api/v1/me/subscription:
+    get:
+      tags: [Reader]
+      summary: My subscription status
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Subscription or null }
+
+  # ── WRITER ──────────────────────────────────────────────────────────────────
+  /api/v1/writer/home:
+    get:
+      tags: [Writer]
+      summary: Writer home (greeting, stats, categories, recent drafts)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Writer home data }
+
+  /api/v1/writer/profile:
+    get:
+      tags: [Writer]
+      summary: Writer profile with writing goals + progress
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Writer profile }
+
+  /api/v1/writer/analytics:
+    get:
+      tags: [Writer]
+      summary: Writer analytics (views, reviews, per-book breakdown)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Writer analytics }
+
+  /api/v1/writer/books:
+    get:
+      tags: [Writer]
+      summary: Writer library (list own books)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [draft, submitted, published, rejected, archived] }
+      responses:
+        '200': { description: Library with stats }
+    post:
+      tags: [Writer]
+      summary: Create new book (starts as draft)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, description, coverImage, genres]
+              properties:
+                title: { type: string }
+                description: { type: string }
+                coverImage: { type: string, format: uri }
+                genres: { type: array, items: { type: string } }
+                accessTier: { type: string, enum: [free, premium] }
+                visibility: { type: string, enum: [public, private] }
+      responses:
+        '201': { description: Book created }
+
+  /api/v1/writer/books/{bookId}:
+    get:
+      tags: [Writer]
+      summary: Get own book with chapter list
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Book detail }
+    patch:
+      tags: [Writer]
+      summary: Update book metadata
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Writer]
+      summary: Delete draft or archive published book
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+        '200': { description: Archived }
+
+  /api/v1/writer/books/{bookId}/chapters:
+    post:
+      tags: [Writer]
+      summary: Add chapter (plain text body)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, chapterNumber, body]
+              properties:
+                title: { type: string }
+                chapterNumber: { type: integer, minimum: 1 }
+                body: { type: string }
+                isPreview: { type: boolean }
+                status: { type: string, enum: [draft, published] }
+      responses:
+        '201': { description: Chapter created }
+
+  /api/v1/writer/books/{bookId}/chapters/{chapterId}:
+    patch:
+      tags: [Writer]
+      summary: Edit chapter content or metadata
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+        - in: path
+          name: chapterId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Updated }
+    delete:
+      tags: [Writer]
+      summary: Delete chapter (draft books only)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+        - in: path
+          name: chapterId
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Deleted }
+
+  /api/v1/writer/books/{bookId}/submit:
+    post:
+      tags: [Writer]
+      summary: Submit book for admin review
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Submitted }
+        '422': { description: Validation failed (missing required fields/chapters) }
+
+  /api/v1/writer/books/{bookId}/publish:
+    post:
+      tags: [Writer]
+      summary: Set visibility after admin approval
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                visibility: { type: string, enum: [public, private] }
+      responses:
+        '200': { description: Visibility updated }
+
+  # ── ADMIN ───────────────────────────────────────────────────────────────────
+  /api/v1/admin/dashboard:
+    get:
+      tags: [Admin]
+      summary: KPIs, recent users and books
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Dashboard data }
+        '403': { description: Admin only }
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      summary: Search and list users
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: role
+          schema: { type: string }
+        - in: query
+          name: status
+          schema: { type: string }
+      responses:
+        '200': { description: User list }
+
+  /api/v1/admin/users/{id}:
+    get:
+      tags: [Admin]
+      summary: User detail with book + subscription counts
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: User detail }
+
+  /api/v1/admin/users/{id}/status:
+    patch:
+      tags: [Admin]
+      summary: Suspend / reactivate / delete user
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [active, suspended, deleted] }
+                reason: { type: string }
+      responses:
+        '200': { description: Status updated + audit logged }
+
+  /api/v1/admin/books:
+    get:
+      tags: [Admin]
+      summary: Search and list all books
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Book list }
+
+  /api/v1/admin/books/{id}/status:
+    patch:
+      tags: [Admin]
+      summary: Approve, reject, feature, or archive a book
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [published, rejected, archived] }
+                isFeatured: { type: boolean }
+                reason: { type: string }
+      responses:
+        '200': { description: Book moderated + audit logged }
+
+  /api/v1/admin/reports:
+    get:
+      tags: [Admin]
+      summary: Moderation report queue
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Report list }
+
+  /api/v1/admin/reports/{id}:
+    patch:
+      tags: [Admin]
+      summary: Resolve or dismiss a report
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [under_review, resolved, dismissed] }
+                resolution: { type: string }
+      responses:
+        '200': { description: Report updated + audit logged }
+
+  /api/v1/admin/analytics:
+    get:
+      tags: [Admin]
+      summary: Platform analytics (daily signups, events, subscriptions)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Analytics data }
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      summary: Searchable immutable audit log
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: action
+          schema: { type: string }
+        - in: query
+          name: targetType
+          schema: { type: string }
+      responses:
+        '200': { description: Audit log entries }

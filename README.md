@@ -1,42 +1,90 @@
 # Own A Book API
 
-Backend for the Own A Book mobile app (MENT stack).
+Backend for the Own A Book platform — a reading and publishing app for readers, writers, and admins.
 
 ## Stack
-- Node.js + Express + TypeScript
+
+- Node.js + Express 5 + TypeScript
 - MongoDB via Mongoose
-- JWT authentication
+- Clerk (authentication and identity)
 - Swagger UI (`/docs`)
+- Helmet, CORS, express-rate-limit, compression
 
 ## Setup
-1. Install deps: `npm install`
-2. Copy `.env.example` to `.env` and set:
+
+1. Install dependencies:
+   ```bash
+   npm install
+   ```
+
+2. Copy `.env.example` to `.env` and fill in your values:
+   ```bash
+   cp .env.example .env
+   ```
+
+   Required variables:
    ```
    PORT=5000
    MONGO_URI=your-mongodb-connection-string
-   JWT_SECRET=generated-64-byte-hex
+   CLERK_SECRET_KEY=sk_test_...
+   CLERK_PUBLISHABLE_KEY=pk_test_...
    ```
-3. Dev server: `npm run dev`
-4. Build: `npm run build`
-5. Production: `npm start`
+
+   Get Clerk keys from [https://dashboard.clerk.com](https://dashboard.clerk.com) → your app → API Keys.
+
+3. Start dev server:
+   ```bash
+   npm run dev
+   ```
+
+4. Build for production:
+   ```bash
+   npm run build
+   npm start
+   ```
 
 ## Deployment (Render)
+
 - Build command: `npm run build`
 - Start command: `npm start`
-- Define `PORT`, `MONGO_URI`, `JWT_SECRET` as Render env vars.
+- Set `PORT`, `MONGO_URI`, `CLERK_SECRET_KEY`, and `CLERK_PUBLISHABLE_KEY` as environment variables in Render.
 
 ## API Overview
 
 ### Base URLs
-- Prod: `https://your-render-app.onrender.com`
+
+- Prod: `https://own-a-book-api.onrender.com`
 - Local: `http://localhost:5000`
-- Prefix: `/api`
+- Prefix: `/api/v1`
 
 ### Health Check
-`GET /health` → `{ "status": "ok" }`
 
-### Register
-`POST /api/auth/register`
+```
+GET /health
+→ { "status": "ok" }
+```
+
+### Swagger Docs
+
+```
+GET /docs
+```
+
+Interactive documentation for all endpoints.
+
+---
+
+### Auth Endpoints
+
+#### Register
+
+```
+POST /api/v1/auth/register
+```
+
+Creates a Clerk identity and a local user profile.
+
+**Request body:**
 ```json
 {
   "email": "user@example.com",
@@ -51,44 +99,86 @@ Backend for the Own A Book mobile app (MENT stack).
   "favoriteGenres": ["Romance", "Science & Technology"]
 }
 ```
-Responses:
-- `201` user profile (no password)
-- `409` duplicate email/username
-- `500` failure
 
-### Login
-`POST /api/auth/login`
+Required fields: `email`, `name`, `username`, `password`
+
+Responses:
+- `201` — user profile (public fields only, no password)
+- `409` — email or username already taken
+- `500` — registration failed
+
+---
+
+#### Get Profile
+
+```
+GET /api/v1/auth/profile
+Authorization: Bearer <clerk-session-token>
+```
+
+Returns the authenticated user's profile.
+
+Responses:
+- `200` — user profile
+- `401` — missing or invalid token
+- `404` — profile not found
+
+---
+
+#### Update Profile
+
+```
+PATCH /api/v1/auth/profile
+Authorization: Bearer <clerk-session-token>
+```
+
+Updates allowlisted profile fields. Email and password changes must go through Clerk directly.
+
+**Request body (all optional):**
 ```json
 {
-  "emailOrUsername": "johnny",
-  "password": "Password123!"
+  "name": "John Updated",
+  "gender": "male",
+  "nationality": "Nigerian",
+  "telephone": "+2347012345678",
+  "dateOfBirth": "1995-05-10",
+  "favoriteGenres": ["Thriller"]
 }
 ```
-Responses:
-- `200` JWT token + profile
-- `401` invalid credentials
-- `500` failure
 
-### Swagger
-Visit `GET /docs` for interactive documentation.
+Responses:
+- `200` — updated profile
+- `400` — validation error
+- `401` — missing or invalid token
+
+---
 
 ## Mobile Integration Notes
-- Send and store JWT as `Authorization: Bearer <token>`.
+
+- Send the Clerk session token as `Authorization: Bearer <token>`.
 - Use ISO-8601 dates (e.g., `YYYY-MM-DD`).
-- Optional fields (`favoriteGenres`, `gender`, etc.) may be omitted.
-- Handle 409 responses by prompting for a different email/username.
+- Optional fields (`favoriteGenres`, `gender`, etc.) may be omitted on register.
+- Handle `409` responses by prompting for a different email or username.
 
 ## Project Structure
+
 ```
 src/
-  controllers/
-  models/
-  routes/
-docs/openapi.yaml
+  controllers/      ← Route handler logic
+  middleware/       ← Error handler, auth, validation
+  models/           ← Mongoose schemas
+  routes/           ← Express routers
+  index.ts          ← App bootstrap and server entry
+docs/
+  openapi.yaml      ← OpenAPI 3.1 spec
+  backend-prd-handoff.md ← Product PRD and roadmap
 ```
 
 ## Scripts
-- `npm run dev` – nodemon + ts-node
-- `npm run build` – compile to `dist/`
-- `npm start` – run compiled server
-- `npm run lint` – type-check
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Start dev server with ts-node |
+| `npm run build` | Compile TypeScript to `dist/` |
+| `npm start` | Run compiled server |
+| `npm run lint` | Type-check without emitting |
