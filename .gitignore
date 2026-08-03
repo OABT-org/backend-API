@@ -1,3 +1,11 @@
 .env
 node_modules/
 dist/
+
+# Internal docs — not for public repo
+backend-prd-handoff.md
+docs/backend-prd-handoff.md
+
+# Local test scripts
+test-endpoints.ps1
+scripts/promote-admin.js
