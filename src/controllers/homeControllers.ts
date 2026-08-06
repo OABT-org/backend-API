@@ -4,20 +4,26 @@ import User from '../models/User';
 import ReadingProgress from '../models/ReadingProgress';
 import { AuthedRequest } from '../middleware/requireAuth';
 import { asyncHandler } from '../utils/asyncHandler';
-import { ApiError } from '../utils/apiError';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Minimal author summary — selects only the 3 fields we need */
-async function authorSummary(authorId: unknown) {
-  const author = await User.findById(authorId).select('name username avatar').lean();
-  if (!author) return null;
-  return {
-    id: (author._id as { toString(): string }).toString(),
-    name: author.name,
-    username: author.username,
-    avatar: author.avatar ?? null
-  };
+/** Batch-fetch author summaries for a list of authorIds — one query, no N+1 */
+async function batchAuthorSummaries(
+  authorIds: unknown[]
+): Promise<Map<string, { id: string; name: string; username: string; avatar: string | null }>> {
+  const uniqueIds = [...new Set(authorIds.map((id) => id?.toString()).filter(Boolean))] as string[];
+  if (!uniqueIds.length) return new Map();
+
+  const authors = await User.find({ _id: { $in: uniqueIds } })
+    .select('name username avatar')
+    .lean();
+
+  return new Map(
+    authors.map((a) => [
+      a._id.toString(),
+      { id: a._id.toString(), name: a.name, username: a.username, avatar: a.avatar ?? null }
+    ])
+  );
 }
 
 // ─── GET /home ────────────────────────────────────────────────────────────────
@@ -50,21 +56,21 @@ export const getHome = asyncHandler(async (req: Request, res: Response) => {
     .select('title coverImage slug description averageRating reviewCount genres authorId accessTier')
     .lean();
 
-  // Attach author summaries to recommended books
-  const recommendedWithAuthors = await Promise.all(
-    recommended.map(async (book) => ({
-      id: book._id.toString(),
-      title: book.title,
-      coverImage: book.coverImage,
-      slug: book.slug,
-      description: book.description,
-      averageRating: book.averageRating,
-      reviewCount: book.reviewCount,
-      genres: book.genres,
-      accessTier: book.accessTier,
-      author: await authorSummary(book.authorId)
-    }))
-  );
+  // Attach author summaries — batch query, not N+1
+  const authorMap = await batchAuthorSummaries(recommended.map((b) => b.authorId));
+
+  const recommendedWithAuthors = recommended.map((book) => ({
+    id: book._id.toString(),
+    title: book.title,
+    coverImage: book.coverImage,
+    slug: book.slug,
+    description: book.description,
+    averageRating: book.averageRating,
+    reviewCount: book.reviewCount,
+    genres: book.genres,
+    accessTier: book.accessTier,
+    author: authorMap.get(book.authorId?.toString()) ?? null
+  }));
 
   // Continue reading — only for authenticated users
   let continueReading: unknown[] = [];
@@ -123,6 +129,3 @@ export const getHome = asyncHandler(async (req: Request, res: Response) => {
       : null
   });
 });
-
-// Guard against ApiError being unused
-void ApiError;

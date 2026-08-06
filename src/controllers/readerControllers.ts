@@ -95,8 +95,11 @@ export const addBookmark = asyncHandler(async (req: Request, res: Response) => {
 
   const bookmark = await Bookmark.findOneAndUpdate(
     { userId: uid(req), bookId, chapterId: chapterId ?? null },
-    { position: position ?? 0 },
-    { upsert: true, new: true }
+    {
+      $set: { position: position ?? 0 },
+      $setOnInsert: { userId: uid(req), bookId, chapterId: chapterId ?? null }
+    },
+    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
   );
 
   res.status(200).json({

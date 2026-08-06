@@ -8,11 +8,11 @@ import { ApiError } from '../utils/apiError';
  */
 export function errorHandler(
   err: Error,
-  req: Request,
+  _req: Request,
   res: Response,
   _next: NextFunction
 ): void {
-  const requestId = req.headers['x-request-id'];
+  const requestId = res.locals.requestId as string | undefined;
 
   // Known operational errors
   if (err instanceof ApiError) {

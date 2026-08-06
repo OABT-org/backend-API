@@ -33,7 +33,8 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
   // Create Clerk identity (skipped in dev mode)
   let clerkUserId: string;
   if (IS_DEV_MODE) {
-    clerkUserId = `dev_${Buffer.from(email.toLowerCase()).toString('base64').substring(0, 20)}`;
+    // Use full base64 of the email to avoid prefix collisions with the unique index
+    clerkUserId = `dev_${Buffer.from(email.toLowerCase()).toString('base64')}`;
   } else {
     try {
       const clerkUser = await clerkClient.users.createUser({
