@@ -21,6 +21,17 @@ export interface UserDocument extends Document {
     weekly: number;
     monthly: number;
   };
+  // ─── Consent (F6) ──────────────────────────────────────────────────────────
+  termsAcceptedAt?: Date;
+  termsVersion?: string;
+  marketingOptIn: boolean;
+  marketingOptInAt?: Date;
+  /** Users aged 13–17 need a guardian's consent; adults are 'not_required'. */
+  parentalConsent: {
+    status: 'not_required' | 'pending' | 'granted';
+    guardianEmail?: string;
+    grantedAt?: Date;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,6 +76,19 @@ const userSchema = new Schema<UserDocument>(
       daily: { type: Number, default: 500 },
       weekly: { type: Number, default: 3000 },
       monthly: { type: Number, default: 10000 }
+    },
+    termsAcceptedAt: { type: Date },
+    termsVersion: { type: String, trim: true },
+    marketingOptIn: { type: Boolean, default: false },
+    marketingOptInAt: { type: Date },
+    parentalConsent: {
+      status: {
+        type: String,
+        enum: ['not_required', 'pending', 'granted'],
+        default: 'not_required'
+      },
+      guardianEmail: { type: String, lowercase: true, trim: true },
+      grantedAt: { type: Date }
     }
   },
   {

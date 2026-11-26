@@ -1,0 +1,119 @@
+{
+  "_comment": "Starter catalogue of public-domain classics so the catalogue, search and reader screens have real data. Replace or extend with the D1 seed list — same format. Run: npm run seed",
+  "authors": [
+    {
+      "username": "jane_austen",
+      "name": "Jane Austen",
+      "email": "jane_austen@seed.ownabook.local",
+      "bio": "English novelist (1775–1817) known for her wit and social observation."
+    },
+    {
+      "username": "mary_shelley",
+      "name": "Mary Shelley",
+      "email": "mary_shelley@seed.ownabook.local",
+      "bio": "English novelist (1797–1851), author of Frankenstein."
+    },
+    {
+      "username": "lewis_carroll",
+      "name": "Lewis Carroll",
+      "email": "lewis_carroll@seed.ownabook.local",
+      "bio": "English writer and mathematician (1832–1898)."
+    },
+    {
+      "username": "arthur_conan_doyle",
+      "name": "Arthur Conan Doyle",
+      "email": "arthur_conan_doyle@seed.ownabook.local",
+      "bio": "British writer (1859–1930), creator of Sherlock Holmes."
+    }
+  ],
+  "books": [
+    {
+      "slug": "pride-and-prejudice",
+      "title": "Pride and Prejudice",
+      "description": "Elizabeth Bennet navigates manners, marriage and misjudgement in Regency England — and meets the proud Mr Darcy.",
+      "coverImage": "https://www.gutenberg.org/cache/epub/1342/pg1342.cover.medium.jpg",
+      "author": "jane_austen",
+      "genres": ["Romance", "Classics"],
+      "tags": ["regency", "love", "society"],
+      "accessTier": "free",
+      "isFeatured": true,
+      "chapters": [
+        {
+          "title": "Chapter 1",
+          "body": "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.\n\nHowever little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters.\n\n\"My dear Mr. Bennet,\" said his lady to him one day, \"have you heard that Netherfield Park is let at last?\"\n\nMr. Bennet replied that he had not."
+        },
+        {
+          "title": "Chapter 2",
+          "body": "Mr. Bennet was among the earliest of those who waited on Mr. Bingley. He had always intended to visit him, though to the last always assuring his wife that he should not go; and till the evening after the visit was paid she had no knowledge of it."
+        }
+      ]
+    },
+    {
+      "slug": "frankenstein",
+      "title": "Frankenstein; or, The Modern Prometheus",
+      "description": "Victor Frankenstein creates life — and is pursued by the consequences of his ambition.",
+      "coverImage": "https://www.gutenberg.org/cache/epub/84/pg84.cover.medium.jpg",
+      "author": "mary_shelley",
+      "genres": ["Horror", "Science Fiction", "Classics"],
+      "tags": ["gothic", "creation"],
+      "accessTier": "premium",
+      "isFeatured": true,
+      "chapters": [
+        {
+          "title": "Letter 1",
+          "body": "You will rejoice to hear that no disaster has accompanied the commencement of an enterprise which you have regarded with such evil forebodings. I arrived here yesterday, and my first task is to assure my dear sister of my welfare and increasing confidence in the success of my undertaking."
+        },
+        {
+          "title": "Letter 2",
+          "body": "How slowly the time passes here, encompassed as I am by frost and snow! Yet a second step is taken towards my enterprise. I have hired a vessel and am occupied in collecting my sailors."
+        },
+        {
+          "title": "Chapter 1",
+          "body": "I am by birth a Genevese, and my family is one of the most distinguished of that republic. My ancestors had been for many years counsellors and syndics, and my father had filled several public situations with honour and reputation."
+        }
+      ]
+    },
+    {
+      "slug": "alices-adventures-in-wonderland",
+      "title": "Alice's Adventures in Wonderland",
+      "description": "Alice follows a White Rabbit down a hole into a world of riddles, tea parties and a very cross Queen.",
+      "coverImage": "https://www.gutenberg.org/cache/epub/11/pg11.cover.medium.jpg",
+      "author": "lewis_carroll",
+      "genres": ["Fantasy", "Children", "Classics"],
+      "tags": ["wonderland", "adventure"],
+      "accessTier": "free",
+      "isFeatured": false,
+      "chapters": [
+        {
+          "title": "Down the Rabbit-Hole",
+          "body": "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it, \"and what is the use of a book,\" thought Alice \"without pictures or conversations?\""
+        },
+        {
+          "title": "The Pool of Tears",
+          "body": "\"Curiouser and curiouser!\" cried Alice (she was so much surprised, that for the moment she quite forgot how to speak good English)."
+        }
+      ]
+    },
+    {
+      "slug": "the-adventures-of-sherlock-holmes",
+      "title": "The Adventures of Sherlock Holmes",
+      "description": "Twelve cases for the world's most famous consulting detective and his loyal friend Dr Watson.",
+      "coverImage": "https://www.gutenberg.org/cache/epub/1661/pg1661.cover.medium.jpg",
+      "author": "arthur_conan_doyle",
+      "genres": ["Mystery", "Classics"],
+      "tags": ["detective", "london"],
+      "accessTier": "premium",
+      "isFeatured": false,
+      "chapters": [
+        {
+          "title": "A Scandal in Bohemia",
+          "body": "To Sherlock Holmes she is always the woman. I have seldom heard him mention her under any other name. In his eyes she eclipses and predominates the whole of her sex."
+        },
+        {
+          "title": "The Red-Headed League",
+          "body": "I had called upon my friend, Mr. Sherlock Holmes, one day in the autumn of last year and found him in deep conversation with a very stout, florid-faced, elderly gentleman with fiery red hair."
+        }
+      ]
+    }
+  ]
+}

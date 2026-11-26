@@ -19,6 +19,9 @@ import { requireRole } from '../middleware/requireRole';
 import { validate } from '../middleware/validate';
 import { createBookSchema, updateBookSchema } from '../validation/book.schemas';
 import { createChapterSchema, updateChapterSchema } from '../validation/chapter.schemas';
+import { epubUploadUrlSchema, epubConfirmSchema } from '../validation/epub.schemas';
+import { requestEpubUploadUrl, confirmEpubUpload, deleteEpub } from '../controllers/epubControllers';
+import { writeLimiter } from '../middleware/rateLimiters';
 
 const router = Router();
 
@@ -42,6 +45,11 @@ router.delete('/books/:bookId', deleteBook                   as RequestHandler);
 router.post('/books/:bookId/chapters',             validate(createChapterSchema), createChapter  as RequestHandler);
 router.patch('/books/:bookId/chapters/:chapterId', validate(updateChapterSchema), updateChapter  as RequestHandler);
 router.delete('/books/:bookId/chapters/:chapterId', deleteChapter               as RequestHandler);
+
+// ─── EPUB file (F10) ──────────────────────────────────────────────────────────
+router.post('/books/:bookId/epub/upload-url', writeLimiter, validate(epubUploadUrlSchema), requestEpubUploadUrl as RequestHandler);
+router.post('/books/:bookId/epub/confirm',    writeLimiter, validate(epubConfirmSchema),   confirmEpubUpload    as RequestHandler);
+router.delete('/books/:bookId/epub',          deleteEpub                                                        as RequestHandler);
 
 // ─── Submit & publish ─────────────────────────────────────────────────────────
 router.post('/books/:bookId/submit',  submitBook  as RequestHandler);

@@ -45,9 +45,24 @@ Backend for the Own A Book platform — a reading and publishing app for readers
 
 ## Deployment (Render)
 
-- Build command: `npm run build`
-- Start command: `npm start`
-- Set `PORT`, `MONGO_URI`, `CLERK_SECRET_KEY`, and `CLERK_PUBLISHABLE_KEY` as environment variables in Render.
+`render.yaml` defines two services: **staging** (deploys the `staging` branch) and **production** (deploys `main`).
+Each deploy runs `npm run migrate:prod` before starting, so database migrations are applied automatically.
+
+- Build: `npm ci && npm run build` · Pre-deploy: `npm run migrate:prod` · Start: `npm start`
+- Use a separate MongoDB database and a Clerk *development* instance for staging.
+- Seed staging once with `npm run seed:prod` from the Render shell.
+
+### Environment variables
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `MONGO_URI` | yes | MongoDB connection string |
+| `CLERK_SECRET_KEY` / `CLERK_PUBLISHABLE_KEY` | yes | Clerk keys |
+| `ALLOWED_ORIGINS` | production | Comma-separated CORS origins |
+| `ENABLE_JOBS` | no | `true` runs the hourly daily-minutes job in-process |
+| `TERMS_VERSION` | no | Current terms version (default `1.0`); bumping it forces re-consent |
+| `STORAGE_BUCKET`, `STORAGE_REGION`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY_ID`, `STORAGE_SECRET_ACCESS_KEY` | for EPUBs | Private S3-compatible bucket (S3, R2, Spaces, MinIO). Unset → EPUB endpoints return `503 STORAGE_NOT_CONFIGURED`. Bucket CORS must allow `PUT` from client origins. |
+| `STORAGE_DOWNLOAD_TTL_SECONDS` / `STORAGE_UPLOAD_TTL_SECONDS` / `STORAGE_MAX_EPUB_BYTES` | no | Defaults 900 / 600 / 100 MB |
 
 ## API Overview
 
@@ -96,11 +111,15 @@ Creates a Clerk identity and a local user profile.
   "nationality": "Nigerian",
   "telephone": "+2347012345678",
   "dateOfBirth": "1995-05-10",
-  "favoriteGenres": ["Romance", "Science & Technology"]
+  "favoriteGenres": ["Romance", "Science & Technology"],
+  "acceptTerms": true,
+  "marketingOptIn": false
 }
 ```
 
-Required fields: `email`, `name`, `username`, `password`
+Required fields: `email`, `name`, `username`, `password`, `acceptTerms: true`
+
+Users aged 13–17 must also send `guardianEmail`; their account starts with `consent.parentalConsentStatus: "pending"`. Under 13 is rejected.
 
 Responses:
 - `201` — user profile (public fields only, no password)
@@ -159,19 +178,38 @@ Responses:
 - Use ISO-8601 dates (e.g., `YYYY-MM-DD`).
 - Optional fields (`favoriteGenres`, `gender`, etc.) may be omitted on register.
 - Handle `409` responses by prompting for a different email or username.
+- **Consent:** if `consent.termsUpToDate` is `false` (social sign-ups, or after a terms update), show the terms and call `PATCH /api/v1/auth/consent` with `{ "acceptTerms": true }`.
+- **Reading position:** call `GET /books/:bookId/progress` when opening a book; `PUT` it with `clientUpdatedAt` + `deviceId`. If the response has `applied: false`, another device is ahead, so jump to the returned position.
+- **EPUB download:** `GET /books/:bookId/epub` returns a 15-minute signed URL. Download right away and request a new link each time.
+- **Reading events:** use contract v2, see [docs/reading-events-v2.md](docs/reading-events-v2.md). Chart data: `GET /me/reading-minutes`.
+
+### EPUB upload (writer app)
+
+1. `POST /writer/books/:bookId/epub/upload-url` with `{ "sizeBytes": 1234567 }` → `{ key, upload: { url, method: "PUT", headers } }`
+2. `PUT` the file to `upload.url` with those headers (direct to storage, not through the API)
+3. `POST /writer/books/:bookId/epub/confirm` with `{ key }`
 
 ## Project Structure
 
 ```
 src/
+  app.ts            ← Express app (routes + middleware), imported by tests
+  index.ts          ← DB connection, server start, job scheduler
   controllers/      ← Route handler logic
-  middleware/       ← Error handler, auth, validation
+  jobs/             ← Daily-minutes job + in-process scheduler
+  middleware/       ← Error handler, auth, validation, rate limits
+  migrations/       ← Ordered, idempotent DB migrations
   models/           ← Mongoose schemas
   routes/           ← Express routers
-  index.ts          ← App bootstrap and server entry
+  scripts/          ← migrate, seed, job runners
+  services/         ← Object storage (EPUBs)
+  validation/       ← Zod request schemas
+data/seed/books.json ← Seed catalogue (replace with the real list; same format)
+tests/              ← Jest + Supertest
 docs/
-  openapi.yaml      ← OpenAPI 3.1 spec
-  backend-prd-handoff.md ← Product PRD and roadmap
+  openapi.yaml           ← OpenAPI 3.1 spec
+  reading-events-v2.md   ← Reading-events contract v2
+render.yaml         ← Render blueprint (staging + production)
 ```
 
 ## Scripts
@@ -181,4 +219,9 @@ docs/
 | `npm run dev` | Start dev server with ts-node |
 | `npm run build` | Compile TypeScript to `dist/` |
 | `npm start` | Run compiled server |
+| `npm test` | Run the test suite |
+| `npm run lint` | Type-check |
+| `npm run migrate` / `migrate:status` | Apply / list database migrations (`migrate:prod` for compiled builds) |
+| `npm run seed` | Load `data/seed/books.json` (`-- --file other.json`, `-- --dry-run`) |
+| `npm run job:daily-minutes` | Recompute daily reading minutes once (`-- --days 7`, `-- --date YYYY-MM-DD`) |
 | `npm run lint` | Type-check without emitting |

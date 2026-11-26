@@ -4,7 +4,8 @@ import Bookmark from '../models/Bookmark';
 import Favourite from '../models/Favourite';
 import Book from '../models/Book';
 import Chapter from '../models/Chapter';
-import ReadingProgress from '../models/ReadingProgress';
+import ReadingProgress, { ReadingProgressDocument } from '../models/ReadingProgress';
+import { UpsertProgressInput } from '../validation/progress.schemas';
 import ReadingEvent from '../models/ReadingEvent';
 import Notification from '../models/Notification';
 import Streak from '../models/Streak';
@@ -16,7 +17,9 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/apiError';
 import { buildPagination, paginationSkip } from '../utils/pagination';
 import { toUserDTO } from '../utils/userDTO';
-import { BatchReadingEventsInput } from '../validation/readingEvent.schemas';
+import { BatchReadingEventsInput, MAX_V2_ACTIVE_SECONDS } from '../validation/readingEvent.schemas';
+import DailyReadingMinutes from '../models/DailyReadingMinutes';
+import { localDateIn, utcDateDaysAgo } from '../utils/time';
 
 function uid(req: Request) {
   return (req as AuthedRequest).currentUser._id;
@@ -189,58 +192,90 @@ export const toggleFavourite = asyncHandler(async (req: Request, res: Response) 
 
 export const upsertProgress = asyncHandler(async (req: Request, res: Response) => {
   const { bookId } = req.params;
+  const {
+    chapterId, position, locator, percentComplete, isCompleted, deviceId, clientUpdatedAt, rewind
+  } = req.body as UpsertProgressInput;
+  const userId = uid(req);
+
+  if (chapterId) {
+    // Verify the chapter actually belongs to this book
+    const chapter = await Chapter.findOne({ _id: chapterId, bookId }).select('_id').lean();
+    if (!chapter) throw ApiError.notFound('Chapter not found for this book');
+  } else {
+    const book = await Book.exists({ _id: bookId, status: 'published' });
+    if (!book) throw ApiError.notFound('Book not found');
+  }
+
+  // Device clock can't be in the future relative to the server
+  const now = new Date();
+  let recordedAt = clientUpdatedAt ? new Date(clientUpdatedAt) : now;
+  if (recordedAt > now) recordedAt = now;
+
+  // Progress only moves forward unless the reader explicitly rewinds
+  const set: Record<string, unknown> = { lastReadAt: now, clientUpdatedAt: recordedAt };
+  const max: Record<string, unknown> = {};
+  if (chapterId)                 set.chapterId = chapterId;
+  if (position !== undefined)    set.position = position;
+  if (locator)                   set.locator = locator;
+  if (deviceId)                  set.deviceId = deviceId;
+  if (percentComplete !== undefined) {
+    if (rewind) set.percentComplete = percentComplete;
+    else        max.percentComplete = percentComplete;
+  }
+  if (isCompleted === true || (isCompleted === false && rewind)) set.isCompleted = isCompleted;
+
+  // Atomic last-writer-wins: only apply when this position was recorded at or after
+  // the stored one. If a newer position exists, the filter misses, the upsert collides
+  // with the unique (userId, bookId) index, and we return the newer server copy instead.
+  let progress;
+  let applied = true;
+  try {
+    progress = await ReadingProgress.findOneAndUpdate(
+      {
+        userId,
+        bookId,
+        $or: [{ clientUpdatedAt: { $lte: recordedAt } }, { clientUpdatedAt: { $exists: false } }]
+      },
+      { $set: set, ...(Object.keys(max).length && { $max: max }) },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (err: unknown) {
+    if ((err as { code?: number }).code !== 11000) throw err;
+    applied = false;
+    progress = await ReadingProgress.findOne({ userId, bookId });
+  }
+  if (!progress) throw ApiError.internal('Could not save progress');
+
+  if (applied) await updateStreak(userId);
+
+  res.status(200).json({ applied, ...toProgressDTO(progress) });
+});
+
+// ─── GET /books/:bookId/progress — restore position when opening a book ───────
+
+export const getBookProgress = asyncHandler(async (req: Request, res: Response) => {
+  const { bookId } = req.params;
   if (!mongoose.isValidObjectId(bookId)) throw ApiError.badRequest('Invalid book ID', 'INVALID_ID');
 
-  const { chapterId, position, percentComplete, isCompleted } = req.body as {
-    chapterId: string;
-    position?: number;
-    percentComplete?: number;
-    isCompleted?: boolean;
-  };
-
-  if (!chapterId || !mongoose.isValidObjectId(chapterId)) {
-    throw ApiError.badRequest('Valid chapterId is required', 'INVALID_ID');
-  }
-
-  // Verify the chapter actually belongs to this book
-  const chapter = await Chapter.findOne({ _id: chapterId, bookId }).lean();
-  if (!chapter) throw ApiError.notFound('Chapter not found for this book');
-
-  // Validate numeric inputs
-  if (position !== undefined && (typeof position !== 'number' || position < 0)) {
-    throw ApiError.badRequest('position must be a non-negative number', 'INVALID_INPUT');
-  }
-  if (percentComplete !== undefined &&
-      (typeof percentComplete !== 'number' || percentComplete < 0 || percentComplete > 100)) {
-    throw ApiError.badRequest('percentComplete must be between 0 and 100', 'INVALID_INPUT');
-  }
-
-  const progress = await ReadingProgress.findOneAndUpdate(
-    { userId: uid(req), bookId },
-    {
-      $set: {
-        chapterId,
-        ...(position        !== undefined && { position }),
-        ...(percentComplete !== undefined && { percentComplete }),
-        ...(isCompleted     !== undefined && { isCompleted }),
-        lastReadAt: new Date()
-      }
-    },
-    { upsert: true, new: true }
-  );
-
-  await updateStreak(uid(req));
-
-  res.status(200).json({
-    id: progress._id.toString(),
-    bookId,
-    chapterId,
-    position: progress.position,
-    percentComplete: progress.percentComplete,
-    isCompleted: progress.isCompleted,
-    lastReadAt: progress.lastReadAt
-  });
+  const progress = await ReadingProgress.findOne({ userId: uid(req), bookId });
+  if (!progress) throw ApiError.notFound('No reading progress for this book');
+  res.status(200).json(toProgressDTO(progress));
 });
+
+function toProgressDTO(p: ReadingProgressDocument) {
+  return {
+    id: p._id.toString(),
+    bookId: p.bookId.toString(),
+    chapterId: p.chapterId?.toString() ?? null,
+    position: p.position,
+    locator: p.locator ?? null,
+    percentComplete: p.percentComplete,
+    isCompleted: p.isCompleted,
+    deviceId: p.deviceId ?? null,
+    clientUpdatedAt: p.clientUpdatedAt?.toISOString() ?? null,
+    lastReadAt: p.lastReadAt.toISOString()
+  };
+}
 
 export const getContinueReading = asyncHandler(async (req: Request, res: Response) => {
   const progress = await ReadingProgress.find({ userId: uid(req), isCompleted: false })
@@ -281,27 +316,15 @@ export const getContinueReading = asyncHandler(async (req: Request, res: Respons
 // ─── READING EVENTS ───────────────────────────────────────────────────────────
 
 export const ingestReadingEvents = asyncHandler(async (req: Request, res: Response) => {
-  const { events } = req.body as BatchReadingEventsInput;
+  const batch = req.body as BatchReadingEventsInput;
   const userId = uid(req);
   const results = { accepted: 0, duplicate: 0, invalid: 0 };
+  const docs = normalizeReadingEvents(batch);
 
   await Promise.all(
-    events.map(async (e) => {
+    docs.map(async (doc) => {
       try {
-        if (!mongoose.isValidObjectId(e.bookId) || !mongoose.isValidObjectId(e.chapterId)) {
-          results.invalid++;
-          return;
-        }
-        await ReadingEvent.create({
-          userId,
-          bookId:         e.bookId,
-          chapterId:      e.chapterId,
-          eventType:      e.eventType,
-          durationSeconds: e.durationSeconds,
-          wordsRead:      e.wordsRead,
-          idempotencyKey: e.idempotencyKey,
-          occurredAt:     new Date(e.occurredAt)
-        });
+        await ReadingEvent.create({ userId, ...doc });
         results.accepted++;
       } catch (err: unknown) {
         const mongoErr = err as { code?: number };
@@ -314,8 +337,54 @@ export const ingestReadingEvents = asyncHandler(async (req: Request, res: Respon
     })
   );
 
-  res.status(200).json({ message: 'Events processed', results });
+  res.status(200).json({ message: 'Events processed', schemaVersion: batch.schemaVersion ?? 1, results });
 });
+
+/**
+ * Maps a v1 or v2 batch onto the stored ReadingEvent shape.
+ * `activeSeconds` is the single field all reading-time totals are built from.
+ */
+export function normalizeReadingEvents(batch: BatchReadingEventsInput) {
+  if (batch.schemaVersion === 2) {
+    return batch.events.map((e) => {
+      const occurredAt = new Date(e.occurredAt);
+      const countsTime = e.type === 'heartbeat' || e.type === 'session_end';
+      return {
+        schemaVersion: 2 as const,
+        bookId: e.bookId,
+        chapterId: e.chapterId,
+        eventType: e.type,
+        sessionId: e.sessionId,
+        durationSeconds: e.durationSeconds,
+        activeSeconds: countsTime ? Math.min(e.durationSeconds ?? 0, MAX_V2_ACTIVE_SECONDS) : 0,
+        wordsRead: e.wordsRead,
+        idempotencyKey: e.eventId,
+        occurredAt,
+        timezone: batch.timezone,
+        localDate: localDateIn(occurredAt, batch.timezone),
+        source: e.source,
+        locator: e.locator,
+        device: batch.device
+      };
+    });
+  }
+
+  return batch.events.map((e) => {
+    const occurredAt = new Date(e.occurredAt);
+    return {
+      schemaVersion: 1 as const,
+      bookId: e.bookId,
+      chapterId: e.chapterId,
+      eventType: e.eventType,
+      durationSeconds: e.durationSeconds,
+      activeSeconds: e.eventType === 'session_end' ? e.durationSeconds ?? 0 : 0,
+      wordsRead: e.wordsRead,
+      idempotencyKey: e.idempotencyKey,
+      occurredAt,
+      localDate: localDateIn(occurredAt, 'UTC')
+    };
+  });
+}
 
 // ─── READING ANALYTICS ────────────────────────────────────────────────────────
 
@@ -343,8 +412,8 @@ export const getReadingAnalytics = asyncHandler(async (req: Request, res: Respon
 
   const [totalSeconds, completedBooks, completedChapters, dailyActivity] = await Promise.all([
     ReadingEvent.aggregate([
-      { $match: { ...matchStage, eventType: 'session_end' } },
-      { $group: { _id: null, total: { $sum: '$durationSeconds' } } }
+      { $match: { ...matchStage, activeSeconds: { $gt: 0 } } },
+      { $group: { _id: null, total: { $sum: '$activeSeconds' } } }
     ]),
     ReadingEvent.countDocuments({ ...matchStage, eventType: 'book_complete' }),
     ReadingEvent.countDocuments({ ...matchStage, eventType: 'chapter_complete' }),
@@ -352,8 +421,9 @@ export const getReadingAnalytics = asyncHandler(async (req: Request, res: Respon
       { $match: matchStage },
       {
         $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$occurredAt' } },
-          durationSeconds: { $sum: '$durationSeconds' },
+          // Reader's local calendar day (v2) — falls back to UTC day for older events
+          _id: { $ifNull: ['$localDate', { $dateToString: { format: '%Y-%m-%d', date: '$occurredAt' } }] },
+          durationSeconds: { $sum: '$activeSeconds' },
           wordsRead:       { $sum: '$wordsRead' }
         }
       },
@@ -370,6 +440,51 @@ export const getReadingAnalytics = asyncHandler(async (req: Request, res: Respon
       durationSeconds: d.durationSeconds ?? 0,
       wordsRead:       d.wordsRead       ?? 0
     }))
+  });
+});
+
+// ─── DAILY READING MINUTES (F13) ──────────────────────────────────────────────
+
+/**
+ * GET /me/reading-minutes?from=YYYY-MM-DD&to=YYYY-MM-DD
+ * Defaults to the last 30 days. Days with no reading are returned as 0 so the
+ * client can draw a chart directly.
+ */
+export const getReadingMinutes = asyncHandler(async (req: Request, res: Response) => {
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const to   = (req.query.to   as string) || utcDateDaysAgo(-1);
+  const from = (req.query.from as string) || utcDateDaysAgo(29);
+  if (!dateRe.test(from) || !dateRe.test(to)) {
+    throw ApiError.badRequest('from and to must be YYYY-MM-DD', 'INVALID_DATE');
+  }
+  if (from > to) throw ApiError.badRequest('from must be on or before to', 'INVALID_DATE');
+
+  const span = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+  if (span > 366) throw ApiError.badRequest('Range cannot exceed 366 days', 'RANGE_TOO_LARGE');
+
+  const rows = await DailyReadingMinutes.find({ userId: uid(req), date: { $gte: from, $lte: to } })
+    .select('date minutes seconds books')
+    .sort({ date: 1 })
+    .lean();
+  const byDate = new Map(rows.map((r) => [r.date, r]));
+
+  const days: { date: string; minutes: number; booksRead: number }[] = [];
+  for (let t = Date.parse(from); t <= Date.parse(to); t += 86_400_000) {
+    const date = new Date(t).toISOString().slice(0, 10);
+    const r = byDate.get(date);
+    days.push({ date, minutes: r?.minutes ?? 0, booksRead: r?.books?.length ?? 0 });
+  }
+
+  const totalMinutes = days.reduce((s, d) => s + d.minutes, 0);
+  const activeDays = days.filter((d) => d.minutes > 0).length;
+
+  res.status(200).json({
+    from,
+    to,
+    totalMinutes,
+    activeDays,
+    averageMinutesPerActiveDay: activeDays ? Math.round(totalMinutes / activeDays) : 0,
+    days
   });
 });
 

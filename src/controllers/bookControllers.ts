@@ -4,7 +4,7 @@ import Book from '../models/Book';
 import Chapter from '../models/Chapter';
 import Review from '../models/Review';
 import User from '../models/User';
-import Subscription from '../models/Subscription';
+import { hasActiveSubscription } from '../utils/entitlements';
 import { AuthedRequest } from '../middleware/requireAuth';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/apiError';
@@ -50,13 +50,6 @@ async function authorSummary(authorId: unknown) {
 }
 
 /** Returns true if this user has an active/trialing subscription */
-async function hasActiveSubscription(userId: mongoose.Types.ObjectId): Promise<boolean> {
-  const sub = await Subscription.findOne({
-    userId,
-    status: { $in: ['active', 'trialing'] }
-  }).select('_id').lean();
-  return !!sub;
-}
 
 // ─── GET /books ───────────────────────────────────────────────────────────────
 
@@ -216,6 +209,7 @@ export const getBook = asyncHandler(async (req: Request, res: Response) => {
     totalWords: book.totalWords,
     publishedAt: book.publishedAt,
     tags: book.tags,
+    hasEpub: Boolean(book.epub),
     author,
     recentReviews: reviewSample.map((r) => {
       const reviewer = r.userId as unknown as Record<string, unknown>;

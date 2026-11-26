@@ -15,12 +15,16 @@ import {
   markAllNotificationsRead,
   getStreak,
   getBadges,
-  getSubscription
+  getSubscription,
+  getBookProgress,
+  getReadingMinutes
 } from '../controllers/readerControllers';
+import { getEpubDownloadUrl } from '../controllers/epubControllers';
+import { upsertProgressSchema } from '../validation/progress.schemas';
 import { requireAuth } from '../middleware/requireAuth';
 import { validate } from '../middleware/validate';
 import { writeLimiter } from '../middleware/rateLimiters';
-import { batchReadingEventsSchema } from '../validation/readingEvent.schemas';
+import { readingEventsV1Schema, readingEventsV2Schema } from '../validation/readingEvent.schemas';
 
 const router = Router();
 
@@ -40,17 +44,26 @@ router.get('/me/favourites', getFavourites as RequestHandler);
 router.put('/books/:bookId/favourite', toggleFavourite as RequestHandler);
 
 // ─── Reading progress ─────────────────────────────────────────────────────────
-router.put('/books/:bookId/progress', upsertProgress as RequestHandler);
+router.put('/books/:bookId/progress', validate(upsertProgressSchema), upsertProgress as RequestHandler);
+router.get('/books/:bookId/progress', getBookProgress as RequestHandler);
+
+// ─── EPUB download (F10) ──────────────────────────────────────────────────────
+router.get('/books/:bookId/epub', getEpubDownloadUrl as RequestHandler);
 router.get('/me/progress', getContinueReading as RequestHandler);
 
 // ─── Reading events & analytics ───────────────────────────────────────────────
 router.post(
   '/reading-events',
   writeLimiter,
-  validate(batchReadingEventsSchema),
+  // v2 when the body says schemaVersion: 2, otherwise the original v1 contract
+  ((req, res, next) =>
+    (req.body?.schemaVersion === 2
+      ? validate(readingEventsV2Schema)
+      : validate(readingEventsV1Schema))(req, res, next)) as RequestHandler,
   ingestReadingEvents as RequestHandler
 );
 router.get('/me/reading-analytics', getReadingAnalytics as RequestHandler);
+router.get('/me/reading-minutes', getReadingMinutes as RequestHandler);
 
 // ─── Notifications ────────────────────────────────────────────────────────────
 router.get('/me/notifications', getNotifications as RequestHandler);

@@ -19,6 +19,12 @@ export interface BookDocument extends Document {
   isFeatured: boolean;
   rejectionReason?: string;
   tags: string[];
+  /** EPUB file in private object storage (F10). Never expose `key` to readers. */
+  epub?: {
+    key: string;
+    sizeBytes: number;
+    uploadedAt: Date;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -54,7 +60,18 @@ const bookSchema = new Schema<BookDocument>(
     totalChapters: { type: Number, default: 0, min: 0 },
     isFeatured: { type: Boolean, default: false, index: true },
     rejectionReason: { type: String, trim: true },
-    tags: [{ type: String, trim: true }]
+    tags: [{ type: String, trim: true }],
+    epub: {
+      type: new Schema(
+        {
+          key: { type: String, required: true },
+          sizeBytes: { type: Number, required: true, min: 0 },
+          uploadedAt: { type: Date, required: true }
+        },
+        { _id: false }
+      ),
+      default: undefined
+    }
   },
   {
     timestamps: true,
@@ -64,6 +81,9 @@ const bookSchema = new Schema<BookDocument>(
         ret.id = ret._id;
         (ret as Record<string,unknown>)._id = undefined;
         (ret as Record<string,unknown>).__v = undefined;
+        // Storage keys are internal — expose only whether an EPUB exists
+        (ret as Record<string,unknown>).hasEpub = Boolean(ret.epub);
+        (ret as Record<string,unknown>).epub = undefined;
         return ret;
       }
     }

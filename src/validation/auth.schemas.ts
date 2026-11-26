@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ageFrom, ADULT_AGE, MIN_AGE } from '../utils/age';
 
 export const registerSchema = z.object({
   body: z.object({
@@ -29,16 +30,33 @@ export const registerSchema = z.object({
     dateOfBirth: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
-      .refine((d) => {
-        const date = new Date(d);
-        const now = new Date();
-        const minAge = new Date(now.getFullYear() - 13, now.getMonth(), now.getDate());
-        return date <= minAge;
-      }, 'Must be at least 13 years old')
+      .refine((d) => ageFrom(new Date(d)) >= MIN_AGE, `Must be at least ${MIN_AGE} years old`)
       .optional(),
-    favoriteGenres: z.array(z.string().trim().max(50)).max(20).optional().default([])
+    favoriteGenres: z.array(z.string().trim().max(50)).max(20).optional().default([]),
+    // ─── Consent (F6) ───
+    acceptTerms: z.literal(true, {
+      message: 'You must accept the Terms of Service and Privacy Policy'
+    }),
+    marketingOptIn: z.boolean().optional().default(false),
+    guardianEmail: z.string().email('Invalid guardian email').optional()
   })
+    .refine(
+      (b) => !b.dateOfBirth || ageFrom(new Date(b.dateOfBirth)) >= ADULT_AGE || !!b.guardianEmail,
+      { message: 'guardianEmail is required for users under 18', path: ['guardianEmail'] }
+    )
 });
+
+export const consentSchema = z.object({
+  body: z
+    .object({
+      /** Accept the current terms version (re-consent after a policy update). */
+      acceptTerms: z.literal(true).optional(),
+      marketingOptIn: z.boolean().optional()
+    })
+    .refine((b) => Object.keys(b).length > 0, { message: 'At least one field must be provided' })
+});
+
+export type ConsentInput = z.infer<typeof consentSchema>['body'];
 
 export const loginSchema = z.object({
   body: z.object({
@@ -67,6 +85,7 @@ export const updateProfileSchema = z.object({
       dateOfBirth: z
         .string()
         .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format')
+        .refine((d) => ageFrom(new Date(d)) >= MIN_AGE, `Must be at least ${MIN_AGE} years old`)
         .optional(),
       favoriteGenres: z.array(z.string().trim().max(50)).max(20).optional(),
       avatar: z.string().url('Avatar must be a valid URL').optional(),
