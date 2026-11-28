@@ -1,4 +1,5 @@
 import { UserDocument } from '../models/User';
+import { ageFrom, isMinor, CURRENT_TERMS_VERSION } from './age';
 
 /**
  * Strips all internal/sensitive fields from a user document before
@@ -24,12 +25,30 @@ export interface PublicUserDTO {
     weekly: number;
     monthly: number;
   };
+  age?: number;
+  isMinor: boolean;
+  consent: {
+    termsAcceptedAt?: string;
+    termsVersion?: string;
+    termsUpToDate: boolean;
+    marketingOptIn: boolean;
+    parentalConsentStatus: 'not_required' | 'pending' | 'granted';
+  };
   createdAt: string;
   updatedAt: string;
 }
 
 export function toUserDTO(user: UserDocument): PublicUserDTO {
   return {
+    age: user.dateOfBirth ? ageFrom(user.dateOfBirth) : undefined,
+    isMinor: isMinor(user.dateOfBirth),
+    consent: {
+      termsAcceptedAt: user.termsAcceptedAt?.toISOString(),
+      termsVersion: user.termsVersion,
+      termsUpToDate: user.termsVersion === CURRENT_TERMS_VERSION,
+      marketingOptIn: user.marketingOptIn ?? false,
+      parentalConsentStatus: user.parentalConsent?.status ?? 'not_required'
+    },
     id: (user._id as { toString(): string }).toString(),
     email: user.email,
     name: user.name,

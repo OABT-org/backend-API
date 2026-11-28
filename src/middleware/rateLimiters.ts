@@ -1,5 +1,8 @@
 import rateLimit from 'express-rate-limit';
 
+/** Limits are disabled only under the Jest test runner (NODE_ENV=test). */
+const skipInTests = () => process.env.NODE_ENV === 'test';
+
 const json429 = (_req: unknown, res: { status: (n: number) => { json: (b: object) => void } }) => {
   res.status(429).json({
     message: 'Too many requests, please try again later.',
@@ -13,7 +16,8 @@ export const globalLimiter = rateLimit({
   max: 200,
   standardHeaders: true,
   legacyHeaders: false,
-  handler: json429
+  handler: json429,
+  skip: skipInTests
 });
 
 /** Strict: 10 attempts per 15 minutes — applied to register + login */
@@ -22,7 +26,8 @@ export const authLimiter = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
-  handler: json429
+  handler: json429,
+  skip: skipInTests
 });
 
 /** Moderate: 30 per 15 minutes — reviews, reading events, reports */
@@ -31,7 +36,8 @@ export const writeLimiter = rateLimit({
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
-  handler: json429
+  handler: json429,
+  skip: skipInTests
 });
 
 /** Admin mutations: 60 per 15 minutes */
@@ -40,5 +46,6 @@ export const adminLimiter = rateLimit({
   max: 60,
   standardHeaders: true,
   legacyHeaders: false,
-  handler: json429
+  handler: json429,
+  skip: skipInTests
 });

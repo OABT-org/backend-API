@@ -6,7 +6,8 @@ import {
   getProfile,
   updateProfile,
   deleteProfile,
-  getPublicProfile
+  getPublicProfile,
+  updateConsent
 } from '../controllers/authControllers';
 import { validate } from '../middleware/validate';
 import { requireAuth } from '../middleware/requireAuth';
@@ -15,7 +16,8 @@ import {
   registerSchema,
   loginSchema,
   socialAuthSchema,
-  updateProfileSchema
+  updateProfileSchema,
+  consentSchema
 } from '../validation/auth.schemas';
 
 const router = Router();
@@ -59,6 +61,13 @@ router.patch(
   requireAuth as RequestHandler,
   validate(updateProfileSchema),
   updateProfile as RequestHandler
+);
+
+router.patch(
+  '/auth/consent',
+  requireAuth as RequestHandler,
+  validate(consentSchema),
+  updateConsent as RequestHandler
 );
 
 router.delete(

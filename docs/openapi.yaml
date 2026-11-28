@@ -1,8 +1,13 @@
 openapi: 3.1.0
 info:
   title: Own A Book API
-  version: 1.0.0
-  description: Backend API for the Own A Book platform.
+  version: 1.1.0
+  description: |
+    Backend API for the Own A Book platform.
+
+    **1.1.0 (2026-11-26)** — consent fields + `PATCH /auth/consent` (registration now requires
+    `acceptTerms: true`); EPUB upload and signed download links; multi-device reading-position
+    sync; reading-events contract v2 (`schemaVersion: 2`, v1 still accepted); daily reading minutes.
 servers:
   - url: https://own-a-book-api.onrender.com
   - url: http://localhost:5000
@@ -52,8 +57,41 @@ components:
         favoriteGenres: { type: array, items: { type: string } }
         avatar: { type: string }
         bio: { type: string }
+        age: { type: integer, description: Derived from dateOfBirth }
+        isMinor: { type: boolean, description: true when under 18 }
+        consent:
+          type: object
+          properties:
+            termsAcceptedAt: { type: string, format: date-time }
+            termsVersion: { type: string }
+            termsUpToDate:
+              type: boolean
+              description: false → show the updated terms and call PATCH /auth/consent
+            marketingOptIn: { type: boolean }
+            parentalConsentStatus: { type: string, enum: [not_required, pending, granted] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
+    Locator:
+      type: object
+      description: EPUB position (Readium Locator subset). Needs cfi or href.
+      properties:
+        cfi: { type: string, example: 'epubcfi(/6/14!/4/2/1:0)' }
+        href: { type: string, example: OEBPS/ch03.xhtml }
+        progression: { type: number, minimum: 0, maximum: 1 }
+        totalProgression: { type: number, minimum: 0, maximum: 1 }
+    Progress:
+      type: object
+      properties:
+        id: { type: string }
+        bookId: { type: string }
+        chapterId: { type: [string, 'null'] }
+        position: { type: integer }
+        locator: { oneOf: [{ $ref: '#/components/schemas/Locator' }, { type: 'null' }] }
+        percentComplete: { type: number }
+        isCompleted: { type: boolean }
+        deviceId: { type: [string, 'null'] }
+        clientUpdatedAt: { type: string, format: date-time }
+        lastReadAt: { type: string, format: date-time }
     BookCard:
       type: object
       properties:
@@ -93,7 +131,7 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email, password, name, username]
+              required: [email, password, name, username, acceptTerms]
               properties:
                 email: { type: string, format: email }
                 password: { type: string, minLength: 8 }
@@ -103,8 +141,17 @@ paths:
                 gender: { type: string, enum: [male, female, prefer_not_to_say] }
                 nationality: { type: string }
                 telephone: { type: string }
-                dateOfBirth: { type: string, format: date }
+                dateOfBirth: { type: string, format: date, description: Must be at least 13 years old }
                 favoriteGenres: { type: array, items: { type: string } }
+                acceptTerms:
+                  type: boolean
+                  const: true
+                  description: Must be true — records acceptance of the current Terms & Privacy Policy
+                marketingOptIn: { type: boolean, default: false }
+                guardianEmail:
+                  type: string
+                  format: email
+                  description: Required when dateOfBirth makes the user 13–17; account starts with parentalConsentStatus=pending
       responses:
         '201':
           description: Registered
@@ -209,6 +256,28 @@ paths:
       security: [{ bearerAuth: [] }]
       responses:
         '204': { description: Account deactivated }
+
+  /api/v1/auth/consent:
+    patch:
+      tags: [Auth]
+      summary: Accept updated terms and/or change marketing preference
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                acceptTerms: { type: boolean, const: true }
+                marketingOptIn: { type: boolean }
+      responses:
+        '200':
+          description: Updated profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserDTO' }
+        '400': { description: No fields provided }
 
   /api/v1/users/{username}:
     get:
@@ -472,9 +541,31 @@ paths:
                   isFavourited: { type: boolean }
 
   /api/v1/books/{bookId}/progress:
+    parameters:
+      - in: path
+        name: bookId
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Reader]
+      summary: Get my saved position for this book (call when opening the reader)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Saved position
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Progress' }
+        '404': { description: No progress yet }
     put:
       tags: [Reader]
-      summary: Update reading progress
+      summary: Sync reading position (multi-device safe)
+      description: |
+        Send `chapterId` (+ `position`) from the in-app reader, or `locator` from the EPUB reader.
+        `clientUpdatedAt` is when the device recorded the position. If another device already saved
+        a newer position, nothing is overwritten: the response has `applied: false` and the newer
+        server position, and the client should move to it.
+        `percentComplete` never decreases unless `rewind: true`.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -482,14 +573,55 @@ paths:
           application/json:
             schema:
               type: object
-              required: [chapterId]
               properties:
                 chapterId: { type: string }
                 position: { type: integer }
-                percentComplete: { type: number }
+                locator: { $ref: '#/components/schemas/Locator' }
+                percentComplete: { type: number, minimum: 0, maximum: 100 }
                 isCompleted: { type: boolean }
+                deviceId: { type: string }
+                clientUpdatedAt: { type: string, format: date-time }
+                rewind: { type: boolean }
       responses:
-        '200': { description: Progress updated }
+        '200':
+          description: Current server position
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Progress'
+                  - type: object
+                    properties:
+                      applied: { type: boolean, description: false when a newer position from another device won }
+        '400': { description: Validation error (needs chapterId or locator) }
+        '404': { description: Book or chapter not found }
+
+  /api/v1/books/{bookId}/epub:
+    get:
+      tags: [Reader]
+      summary: Get a short-lived signed download link for the book's EPUB
+      description: Free books → any signed-in user. Premium books → active subscription (author/admin always allowed). Links expire after STORAGE_DOWNLOAD_TTL_SECONDS (default 15 min); request a new one each time.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Signed link
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string }
+                  expiresAt: { type: string, format: date-time }
+                  sizeBytes: { type: integer }
+                  fileName: { type: string }
+        '403': { description: ENTITLEMENT_REQUIRED }
+        '404': { description: Book not found or has no EPUB }
+        '503': { description: STORAGE_NOT_CONFIGURED }
 
   /api/v1/me/progress:
     get:
@@ -502,32 +634,101 @@ paths:
   /api/v1/reading-events:
     post:
       tags: [Reader]
-      summary: Batch ingest reading events (idempotent)
+      summary: Batch ingest reading events (idempotent) — v1 or v2
+      description: |
+        New clients should send **v2** (`schemaVersion: 2`) — see docs/reading-events-v2.md.
+        Bodies without `schemaVersion` are validated as v1, unchanged from 1.0.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [events]
-              properties:
-                events:
-                  type: array
-                  maxItems: 50
-                  items:
-                    type: object
-                    required: [bookId, chapterId, eventType, idempotencyKey, occurredAt]
-                    properties:
-                      bookId: { type: string }
-                      chapterId: { type: string }
-                      eventType: { type: string, enum: [session_start, session_end, chapter_complete, book_complete] }
-                      durationSeconds: { type: integer }
-                      wordsRead: { type: integer }
-                      idempotencyKey: { type: string }
-                      occurredAt: { type: string, format: date-time }
+              oneOf:
+                - title: v2
+                  type: object
+                  required: [schemaVersion, timezone, events]
+                  properties:
+                    schemaVersion: { type: integer, const: 2 }
+                    timezone: { type: string, example: Africa/Lagos, description: IANA zone — days are counted in it }
+                    device:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        platform: { type: string, enum: [ios, android, web] }
+                        appVersion: { type: string }
+                    events:
+                      type: array
+                      maxItems: 100
+                      items:
+                        type: object
+                        required: [eventId, type, bookId, sessionId, occurredAt]
+                        properties:
+                          eventId: { type: string, description: Client UUID — dedup key }
+                          type: { type: string, enum: [session_start, session_end, heartbeat, page_turn, chapter_complete, book_complete] }
+                          bookId: { type: string }
+                          chapterId: { type: string }
+                          sessionId: { type: string }
+                          occurredAt: { type: string, format: date-time }
+                          durationSeconds: { type: integer, description: 'heartbeat/session_end: active seconds since previous event in the session (counted up to 300)' }
+                          wordsRead: { type: integer }
+                          source: { type: string, enum: [in_app, epub] }
+                          locator: { $ref: '#/components/schemas/Locator' }
+                - title: v1 (legacy)
+                  type: object
+                  required: [events]
+                  properties:
+                    events:
+                      type: array
+                      maxItems: 50
+                      items:
+                        type: object
+                        required: [bookId, chapterId, eventType, idempotencyKey, occurredAt]
+                        properties:
+                          bookId: { type: string }
+                          chapterId: { type: string }
+                          eventType: { type: string, enum: [session_start, session_end, chapter_complete, book_complete] }
+                          durationSeconds: { type: integer }
+                          wordsRead: { type: integer }
+                          idempotencyKey: { type: string }
+                          occurredAt: { type: string, format: date-time }
       responses:
-        '200': { description: Events processed with accepted/duplicate/invalid counts }
+        '200': { description: 'Events processed: { schemaVersion, results: { accepted, duplicate, invalid } }' }
+
+  /api/v1/me/reading-minutes:
+    get:
+      tags: [Reader]
+      summary: Daily reading minutes (one entry per day, zero-filled)
+      description: Built by the daily-minutes job (refreshed hourly). Default range is the last 30 days; max 366.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: query
+          name: from
+          schema: { type: string, format: date }
+        - in: query
+          name: to
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: Minutes per day
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  from: { type: string, format: date }
+                  to: { type: string, format: date }
+                  totalMinutes: { type: integer }
+                  activeDays: { type: integer }
+                  averageMinutesPerActiveDay: { type: integer }
+                  days:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        date: { type: string, format: date }
+                        minutes: { type: integer }
+                        booksRead: { type: integer }
 
   /api/v1/me/reading-analytics:
     get:
@@ -781,6 +982,85 @@ paths:
                 visibility: { type: string, enum: [public, private] }
       responses:
         '200': { description: Visibility updated }
+
+  /api/v1/writer/books/{bookId}/epub/upload-url:
+    post:
+      tags: [Writer]
+      summary: 'EPUB upload step 1: get a signed PUT URL'
+      description: Then PUT the file bytes to `upload.url` with the returned headers, and call /epub/confirm.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sizeBytes]
+              properties:
+                sizeBytes: { type: integer, description: Exact file size in bytes }
+                fileName: { type: string }
+      responses:
+        '201':
+          description: Signed upload
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: { type: string }
+                  maxBytes: { type: integer }
+                  upload:
+                    type: object
+                    properties:
+                      url: { type: string }
+                      method: { type: string, const: PUT }
+                      headers: { type: object }
+                      expiresAt: { type: string, format: date-time }
+        '400': { description: FILE_TOO_LARGE }
+        '503': { description: STORAGE_NOT_CONFIGURED }
+
+  /api/v1/writer/books/{bookId}/epub/confirm:
+    post:
+      tags: [Writer]
+      summary: 'EPUB upload step 2: attach the uploaded file to the book'
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key]
+              properties:
+                key: { type: string, description: The key returned by upload-url }
+      responses:
+        '200': { description: 'Attached: { bookId, hasEpub, sizeBytes, uploadedAt }' }
+        '400': { description: INVALID_KEY / FILE_TOO_LARGE }
+        '422': { description: UPLOAD_NOT_FOUND — the PUT did not complete }
+
+  /api/v1/writer/books/{bookId}/epub:
+    delete:
+      tags: [Writer]
+      summary: Remove the book's EPUB
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: bookId
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Removed }
+        '404': { description: No EPUB }
 
   # ── ADMIN ───────────────────────────────────────────────────────────────────
   /api/v1/admin/dashboard:

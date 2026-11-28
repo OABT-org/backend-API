@@ -6,8 +6,9 @@ import { AuthedRequest } from '../middleware/requireAuth';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/apiError';
 import { toUserDTO } from '../utils/userDTO';
-import { RegisterInput, LoginInput, UpdateProfileInput } from '../validation/auth.schemas';
+import { RegisterInput, LoginInput, UpdateProfileInput, ConsentInput } from '../validation/auth.schemas';
 import { DEV_TESTING } from '../config';
+import { isMinor, CURRENT_TERMS_VERSION } from '../utils/age';
 
 const IS_DEV_MODE = DEV_TESTING;
 
@@ -16,7 +17,8 @@ const IS_DEV_MODE = DEV_TESTING;
 export const register = asyncHandler(async (req: Request, res: Response) => {
   const {
     email, password, username, name,
-    role, gender, nationality, telephone, dateOfBirth, favoriteGenres
+    role, gender, nationality, telephone, dateOfBirth, favoriteGenres,
+    marketingOptIn, guardianEmail
   } = req.body as RegisterInput;
 
   // Duplicate check before touching Clerk
@@ -61,6 +63,9 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
+  const now = new Date();
+  const minor = isMinor(dateOfBirth ? new Date(dateOfBirth) : undefined, now);
+
   const user = await User.create({
     clerkUserId,
     email: email.toLowerCase(),
@@ -71,7 +76,14 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
     nationality,
     telephone,
     dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
-    favoriteGenres: favoriteGenres ?? []
+    favoriteGenres: favoriteGenres ?? [],
+    termsAcceptedAt: now,
+    termsVersion: CURRENT_TERMS_VERSION,
+    marketingOptIn: marketingOptIn ?? false,
+    marketingOptInAt: marketingOptIn ? now : undefined,
+    parentalConsent: minor
+      ? { status: 'pending', guardianEmail }
+      : { status: 'not_required' }
   });
 
   await Streak.create({ userId: user._id });
@@ -228,6 +240,32 @@ export const updateProfile = asyncHandler(async (req: Request, res: Response) =>
     { new: true, runValidators: true }
   );
 
+  if (!updated) throw ApiError.notFound('User not found');
+  res.status(200).json(toUserDTO(updated));
+});
+
+// ─── Update Consent ───────────────────────────────────────────────────────────
+
+export const updateConsent = asyncHandler(async (req: Request, res: Response) => {
+  const authed = req as AuthedRequest;
+  const { acceptTerms, marketingOptIn } = req.body as ConsentInput;
+  const now = new Date();
+
+  const patch: Record<string, unknown> = {};
+  if (acceptTerms) {
+    patch.termsAcceptedAt = now;
+    patch.termsVersion = CURRENT_TERMS_VERSION;
+  }
+  if (marketingOptIn !== undefined) {
+    patch.marketingOptIn = marketingOptIn;
+    patch.marketingOptInAt = marketingOptIn ? now : undefined;
+  }
+
+  const updated = await User.findByIdAndUpdate(
+    authed.currentUser._id,
+    { $set: patch },
+    { new: true, runValidators: true }
+  );
   if (!updated) throw ApiError.notFound('User not found');
   res.status(200).json(toUserDTO(updated));
 });
