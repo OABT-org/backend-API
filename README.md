@@ -51,6 +51,10 @@ Backend for the Own A Book platform — a reading and publishing app for readers
 
 ## API Overview
 
+Mobile application integration details are documented in
+[`docs/mobile-api-integration.md`](docs/mobile-api-integration.md). The complete
+OpenAPI contract is available in [`docs/openapi.yaml`](docs/openapi.yaml).
+
 ### Base URLs
 
 - Prod: `https://own-a-book-api.onrender.com`
