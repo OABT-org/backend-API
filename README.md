@@ -66,6 +66,10 @@ Each deploy runs `npm run migrate:prod` before starting, so database migrations 
 
 ## API Overview
 
+Mobile application integration details are documented in
+[`docs/mobile-api-integration.md`](docs/mobile-api-integration.md). The complete
+OpenAPI contract is available in [`docs/openapi.yaml`](docs/openapi.yaml).
+
 ### Base URLs
 
 - Prod: `https://own-a-book-api.onrender.com`
@@ -224,4 +228,5 @@ render.yaml         ← Render blueprint (staging + production)
 | `npm run migrate` / `migrate:status` | Apply / list database migrations (`migrate:prod` for compiled builds) |
 | `npm run seed` | Load `data/seed/books.json` (`-- --file other.json`, `-- --dry-run`) |
 | `npm run job:daily-minutes` | Recompute daily reading minutes once (`-- --days 7`, `-- --date YYYY-MM-DD`) |
+| `npm run lint` | Type-check without emitting |
 | `npm run lint` | Type-check without emitting |
