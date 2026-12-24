@@ -1,10 +1,10 @@
+import request from 'supertest';
+import { fakeUser, registerBody, dobForAge } from './helpers';
 /**
  * F7 — Identity unit tests: register, login, social, profile, consent, roles.
  * Clerk and the User/Streak models are mocked; routing, validation, middleware
  * and controllers are the real code.
  */
-import request from 'supertest';
-import { fakeUser, registerBody, dobForAge } from './helpers';
 
 // ─── Mocks ────────────────────────────────────────────────────────────────────
 
@@ -117,6 +117,13 @@ describe('POST /auth/register', () => {
     expect(UserMock.create).not.toHaveBeenCalled();
   });
 
+  it('requires the user to choose reader or writer', async () => {
+    const { role: _omit, ...noRole } = registerBody();
+    const res = await request(app).post(`${API}/auth/register`).send(noRole);
+    expect(res.status).toBe(400);
+    expect(clerk.users.createUser).not.toHaveBeenCalled();
+  });
+
   it('refuses self-registration as admin (no privilege escalation)', async () => {
     const res = await request(app).post(`${API}/auth/register`).send(registerBody({ role: 'admin' }));
     expect(res.status).toBe(400);
@@ -207,7 +214,19 @@ describe('POST /auth/social', () => {
     expect(res.status).toBe(401);
   });
 
-  it('creates a reader profile on first social sign-in', async () => {
+  it('creates nothing and asks for a role when a new user has not chosen one', async () => {
+    clerk.verifyToken.mockResolvedValue({ sub: 'user_google_0' });
+    clerk.users.getUser.mockResolvedValue({ emailAddresses: [{ emailAddress: 'new@example.com' }] });
+    UserMock.findOne.mockResolvedValue(null);
+
+    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid' });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('ROLE_REQUIRED');
+    expect(UserMock.create).not.toHaveBeenCalled();
+    expect(StreakMock.create).not.toHaveBeenCalled();
+  });
+
+  it('creates a reader profile on first social sign-in when the user chose reader', async () => {
     clerk.verifyToken.mockResolvedValue({ sub: 'user_google_1' });
     clerk.users.getUser.mockResolvedValue({
       username: null,
@@ -219,11 +238,86 @@ describe('POST /auth/social', () => {
     UserMock.findOne.mockResolvedValue(null);
     UserMock.exists.mockResolvedValue(null);
 
-    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid' });
+    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid', role: 'reader' });
     expect(res.status).toBe(200);
     expect(UserMock.create).toHaveBeenCalledWith(
       expect.objectContaining({ clerkUserId: 'user_google_1', username: 'grace', role: 'reader' })
     );
+    expect(res.body.isNewUser).toBe(true);
+  });
+
+  function newGoogleUser() {
+    clerk.verifyToken.mockResolvedValue({ sub: 'user_google_2' });
+    clerk.users.getUser.mockResolvedValue({
+      username: null, firstName: 'Ada', lastName: null, imageUrl: null,
+      emailAddresses: [{ emailAddress: 'ada.w@example.com' }]
+    });
+    UserMock.findOne.mockResolvedValue(null);
+    UserMock.exists.mockResolvedValue(null);
+  }
+
+  it('uses the requested writer role when creating the account', async () => {
+    newGoogleUser();
+    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid', role: 'writer' });
+    expect(res.status).toBe(200);
+    expect(UserMock.create).toHaveBeenCalledWith(expect.objectContaining({ role: 'writer' }));
+  });
+
+  it('rejects role admin (no privilege escalation)', async () => {
+    newGoogleUser();
+    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid', role: 'admin' });
+    expect(res.status).toBe(400);
+    expect(UserMock.create).not.toHaveBeenCalled();
+  });
+
+  it('does not record terms acceptance, so the app must call /auth/consent', async () => {
+    newGoogleUser();
+    UserMock.create.mockImplementation(async (doc: Record<string, unknown>) =>
+      fakeUser({ termsAcceptedAt: undefined, termsVersion: undefined, ...doc })
+    );
+    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid', role: 'reader' });
+    expect(UserMock.create).toHaveBeenCalledWith(expect.not.objectContaining({ termsAcceptedAt: expect.anything() }));
+    expect(res.body.profile.consent.termsUpToDate).toBe(false);
+  });
+
+  it('ignores role for an existing account and reports isNewUser false', async () => {
+    const existing = fakeUser({ clerkUserId: 'user_existing', role: 'reader' });
+    clerk.verifyToken.mockResolvedValue({ sub: existing.clerkUserId });
+    clerk.users.getUser.mockResolvedValue({ emailAddresses: [{ emailAddress: existing.email }] });
+    UserMock.findOne.mockResolvedValue(existing);
+
+    const res = await request(app).post(`${API}/auth/social`).send({ clerkToken: 'valid', role: 'writer' });
+    expect(res.status).toBe(200);
+    expect(res.body.isNewUser).toBe(false);
+    expect(res.body.profile.role).toBe('reader');
+    expect(UserMock.create).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Profile completion ───────────────────────────────────────────────────────
+
+describe('profileCompletion', () => {
+  it('lists the details a social sign-up skipped', async () => {
+    const user = fakeUser({ dateOfBirth: undefined, nationality: undefined, telephone: '', favoriteGenres: [] });
+    signIn(user);
+    const res = await request(app).get(`${API}/auth/profile`).set('Authorization', 'Bearer t');
+    expect(res.body.profileCompletion).toEqual({
+      complete: false,
+      missing: ['dateOfBirth', 'nationality', 'telephone', 'favoriteGenres']
+    });
+  });
+
+  it('is complete once every detail is filled in', async () => {
+    signIn(fakeUser({ dateOfBirth: new Date('1990-05-01'), nationality: 'Nigeria' }));
+    const res = await request(app).get(`${API}/auth/profile`).set('Authorization', 'Bearer t');
+    expect(res.body.profileCompletion).toEqual({ complete: true, missing: [] });
+  });
+
+  it('is never exposed on the public profile', async () => {
+    UserMock.findOne.mockResolvedValue(fakeUser({ telephone: '' }));
+    const res = await request(app).get(`${API}/users/ada`);
+    expect(res.status).toBe(200);
+    expect(res.body).not.toHaveProperty('profileCompletion');
   });
 });
 

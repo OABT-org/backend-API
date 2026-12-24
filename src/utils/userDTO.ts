@@ -34,12 +34,31 @@ export interface PublicUserDTO {
     marketingOptIn: boolean;
     parentalConsentStatus: 'not_required' | 'pending' | 'granted';
   };
+  /** Details users can skip at sign-up (e.g. after Google/Facebook). The app prompts until complete. */
+  profileCompletion: {
+    complete: boolean;
+    missing: ProfileField[];
+  };
   createdAt: string;
   updatedAt: string;
 }
 
+export type ProfileField = 'dateOfBirth' | 'nationality' | 'telephone' | 'favoriteGenres';
+
+/** Gender is not listed: it defaults to prefer_not_to_say, which is also a valid answer. */
+export function missingProfileFields(user: UserDocument): ProfileField[] {
+  const missing: ProfileField[] = [];
+  if (!user.dateOfBirth) missing.push('dateOfBirth');
+  if (!user.nationality?.trim()) missing.push('nationality');
+  if (!user.telephone?.trim()) missing.push('telephone');
+  if (!user.favoriteGenres?.length) missing.push('favoriteGenres');
+  return missing;
+}
+
 export function toUserDTO(user: UserDocument): PublicUserDTO {
+  const missing = missingProfileFields(user);
   return {
+    profileCompletion: { complete: missing.length === 0, missing },
     age: user.dateOfBirth ? ageFrom(user.dateOfBirth) : undefined,
     isMinor: isMinor(user.dateOfBirth),
     consent: {

@@ -32,6 +32,7 @@ export function registerBody(overrides: Record<string, unknown> = {}) {
     name: 'Ada Lovelace',
     username: 'ada',
     dateOfBirth: '1990-05-01',
+    role: 'reader',
     acceptTerms: true,
     ...overrides
   };

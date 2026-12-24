@@ -19,7 +19,7 @@ export const registerSchema = z.object({
       .max(30, 'Username too long')
       .regex(/^[a-zA-Z0-9_]+$/, 'Username may only contain letters, numbers, and underscores')
       .trim(),
-    role: z.enum(['reader', 'writer']).optional().default('reader'),
+    role: z.enum(['reader', 'writer'], { message: 'Choose reader or writer' }),
     gender: z.enum(['male', 'female', 'prefer_not_to_say']).optional().default('prefer_not_to_say'),
     nationality: z.string().trim().max(100).optional(),
     telephone: z
@@ -67,9 +67,13 @@ export const loginSchema = z.object({
 
 export const socialAuthSchema = z.object({
   body: z.object({
-    clerkToken: z.string().min(1, 'Clerk token is required')
+    clerkToken: z.string().min(1, 'Clerk token is required'),
+    /** Required when this sign-in creates the account (else 422 ROLE_REQUIRED); ignored for existing users. Never 'admin'. */
+    role: z.enum(['reader', 'writer']).optional()
   })
 });
+
+export type SocialAuthInput = z.infer<typeof socialAuthSchema>['body'];
 
 export const updateProfileSchema = z.object({
   body: z

@@ -1,7 +1,11 @@
 import rateLimit from 'express-rate-limit';
 
-/** Limits are disabled only under the Jest test runner (NODE_ENV=test). */
-const skipInTests = () => process.env.NODE_ENV === 'test';
+/**
+ * Limits are disabled under the Jest test runner (NODE_ENV=test) and in local
+ * DEV_TESTING mode, where every client shares 127.0.0.1 and the 10-per-15-min
+ * auth limit is exhausted within minutes. config.ts refuses DEV_TESTING in production.
+ */
+const skipInTests = () => process.env.NODE_ENV === 'test' || process.env.DEV_TESTING === 'true';
 
 const json429 = (_req: unknown, res: { status: (n: number) => { json: (b: object) => void } }) => {
   res.status(429).json({

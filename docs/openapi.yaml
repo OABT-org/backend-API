@@ -69,6 +69,14 @@ components:
               description: false → show the updated terms and call PATCH /auth/consent
             marketingOptIn: { type: boolean }
             parentalConsentStatus: { type: string, enum: [not_required, pending, granted] }
+        profileCompletion:
+          type: object
+          description: Only on the caller's own profile. Drives the app's "Profile setup incomplete" prompt (e.g. after a social sign-up).
+          properties:
+            complete: { type: boolean }
+            missing:
+              type: array
+              items: { type: string, enum: [dateOfBirth, nationality, telephone, favoriteGenres] }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     Locator:
@@ -131,13 +139,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [email, password, name, username, acceptTerms]
+              required: [email, password, name, username, role, acceptTerms]
               properties:
                 email: { type: string, format: email }
                 password: { type: string, minLength: 8 }
                 name: { type: string }
                 username: { type: string }
-                role: { type: string, enum: [reader, writer], default: reader }
+                role: { type: string, enum: [reader, writer], description: Chosen by the user; there is no default }
                 gender: { type: string, enum: [male, female, prefer_not_to_say] }
                 nationality: { type: string }
                 telephone: { type: string }
@@ -190,7 +198,13 @@ paths:
   /api/v1/auth/social:
     post:
       tags: [Auth]
-      summary: Social login (Google / Facebook via Clerk)
+      summary: Sign in with a Clerk session token (password, Google or Facebook)
+      description: |
+        Exchanges a Clerk session token for the user's profile, creating the profile on first sign-in.
+        A new account needs `role`; without it nothing is created and the response is 422 `ROLE_REQUIRED`,
+        so the app asks "Reader or Writer?" and calls again. `role` is ignored for existing accounts.
+        New accounts have no terms acceptance recorded: when `profile.consent.termsUpToDate` is false the
+        app shows the terms and calls `PATCH /api/v1/auth/consent` with `acceptTerms: true`.
       requestBody:
         required: true
         content:
@@ -199,18 +213,23 @@ paths:
               type: object
               required: [clerkToken]
               properties:
-                clerkToken: { type: string }
+                clerkToken: { type: string, description: Clerk session JWT }
+                role: { type: string, enum: [reader, writer], description: Required when this creates the account }
       responses:
         '200':
-          description: Social auth successful
+          description: Signed in
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   message: { type: string }
+                  isNewUser: { type: boolean, description: True when this call created the profile }
                   profile: { $ref: '#/components/schemas/UserDTO' }
-        '401': { description: Invalid token }
+        '400': { description: Validation error (e.g. role admin) }
+        '401': { description: Invalid or expired Clerk token }
+        '403': { description: Account suspended or deactivated }
+        '422': { description: ROLE_REQUIRED — new account, no role chosen yet }
 
   /api/v1/auth/profile:
     get:

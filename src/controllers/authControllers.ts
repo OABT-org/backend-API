@@ -6,7 +6,7 @@ import { AuthedRequest } from '../middleware/requireAuth';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/apiError';
 import { toUserDTO } from '../utils/userDTO';
-import { RegisterInput, LoginInput, UpdateProfileInput, ConsentInput } from '../validation/auth.schemas';
+import { RegisterInput, LoginInput, UpdateProfileInput, ConsentInput, SocialAuthInput } from '../validation/auth.schemas';
 import { DEV_TESTING } from '../config';
 import { isMinor, CURRENT_TERMS_VERSION } from '../utils/age';
 
@@ -71,7 +71,7 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
     email: email.toLowerCase(),
     username: username.toLowerCase(),
     name,
-    role: role ?? 'reader',
+    role,
     gender: gender ?? 'prefer_not_to_say',
     nationality,
     telephone,
@@ -152,7 +152,7 @@ export const socialAuth = asyncHandler(async (req: Request, res: Response) => {
     );
   }
 
-  const { clerkToken } = req.body as { clerkToken: string };
+  const { clerkToken, role } = req.body as SocialAuthInput;
 
   let clerkUserId: string;
   try {
@@ -167,8 +167,18 @@ export const socialAuth = asyncHandler(async (req: Request, res: Response) => {
   if (!email) throw ApiError.badRequest('No email associated with this account', 'NO_EMAIL');
 
   let user = await User.findOne({ clerkUserId });
+  const isNewUser = !user;
 
   if (!user) {
+    // Never pick a role for the user: the app asks "Reader or Writer?" and calls
+    // again with it. Nothing is created until then.
+    if (!role) {
+      throw ApiError.unprocessable(
+        'Choose whether you are a reader or a writer to finish creating your account.',
+        'ROLE_REQUIRED'
+      );
+    }
+
     const baseUsername = (clerkUser.username ?? email.split('@')[0])
       .toLowerCase()
       .replace(/[^a-z0-9_]/g, '_')
@@ -187,7 +197,9 @@ export const socialAuth = asyncHandler(async (req: Request, res: Response) => {
       username,
       name: `${clerkUser.firstName ?? ''} ${clerkUser.lastName ?? ''}`.trim() || username,
       avatar: clerkUser.imageUrl,
-      role: 'reader'
+      // Chosen by the user on the app's role screen. Terms acceptance is not
+      // recorded here: the app calls PATCH /auth/consent when termsUpToDate is false.
+      role
     });
 
     await Streak.create({ userId: user._id });
@@ -196,7 +208,11 @@ export const socialAuth = asyncHandler(async (req: Request, res: Response) => {
   if (user.status === 'suspended') throw ApiError.forbidden('Account suspended');
   if (user.status === 'deleted') throw ApiError.forbidden('Account deactivated');
 
-  res.status(200).json({ message: 'Social authentication successful', profile: toUserDTO(user) });
+  res.status(200).json({
+    message: 'Social authentication successful',
+    isNewUser,
+    profile: toUserDTO(user)
+  });
 });
 
 // ─── Get Profile ──────────────────────────────────────────────────────────────
