@@ -15,7 +15,7 @@ export const registerSchema = z.object({
     name: z.string().min(1, 'Name is required').max(100, 'Name too long').trim(),
     username: z
       .string()
-      .min(3, 'Username must be at least 3 characters')
+      .min(4, 'Username must be at least 4 characters') // Clerk's minimum
       .max(30, 'Username too long')
       .regex(/^[a-zA-Z0-9_]+$/, 'Username may only contain letters, numbers, and underscores')
       .trim(),

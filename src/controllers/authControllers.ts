@@ -48,7 +48,9 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
       clerkUserId = clerkUser.id;
     } catch (err: unknown) {
       console.error('[Clerk register error]', JSON.stringify(err, null, 2));
-      const clerkErr = err as { errors?: { code?: string; meta?: { paramName?: string } }[] };
+      const clerkErr = err as {
+        errors?: { code?: string; longMessage?: string; message?: string; meta?: { paramName?: string } }[];
+      };
       const firstError = clerkErr?.errors?.[0];
       if (firstError?.code === 'form_identifier_exists') {
         throw ApiError.conflict('Email or username already in use', 'CLERK_IDENTITY_EXISTS');
@@ -57,6 +59,14 @@ export const register = asyncHandler(async (req: Request, res: Response) => {
         throw ApiError.badRequest(
           'Password has been found in a data breach. Please choose a stronger password.',
           'PASSWORD_PWNED'
+        );
+      }
+      // Any other form_* error is about what the user typed (username rules,
+      // weak password, ...): return Clerk's own explanation, not a 500.
+      if (firstError?.code?.startsWith('form_')) {
+        throw ApiError.badRequest(
+          firstError.longMessage ?? firstError.message ?? 'Some details were not accepted.',
+          'CLERK_VALIDATION'
         );
       }
       throw ApiError.internal('Registration failed. Please try again.');

@@ -56,7 +56,7 @@ describe('POST /auth/register', () => {
 
     expect(res.status).toBe(201);
     expect(clerk.users.createUser).toHaveBeenCalledWith(
-      expect.objectContaining({ emailAddress: ['ada@example.com'], username: 'ada' })
+      expect.objectContaining({ emailAddress: ['ada@example.com'], username: 'adalove' })
     );
     expect(UserMock.create).toHaveBeenCalledWith(
       expect.objectContaining({ clerkUserId: 'user_clerk_new', role: 'reader' })
@@ -64,7 +64,7 @@ describe('POST /auth/register', () => {
     expect(StreakMock.create).toHaveBeenCalled();
     expect(res.body).toMatchObject({
       email: 'ada@example.com',
-      username: 'ada',
+      username: 'adalove',
       role: 'reader',
       isMinor: false,
       consent: { termsVersion: '1.0', termsUpToDate: true, marketingOptIn: true, parentalConsentStatus: 'not_required' }
@@ -83,7 +83,7 @@ describe('POST /auth/register', () => {
   });
 
   it('rejects a duplicate username with 409 USERNAME_TAKEN', async () => {
-    UserMock.findOne.mockResolvedValue(fakeUser({ email: 'other@example.com', username: 'ada' }));
+    UserMock.findOne.mockResolvedValue(fakeUser({ email: 'other@example.com', username: 'adalove' }));
     const res = await request(app).post(`${API}/auth/register`).send(registerBody());
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('USERNAME_TAKEN');
@@ -102,10 +102,23 @@ describe('POST /auth/register', () => {
     expect(pwned.body.code).toBe('PASSWORD_PWNED');
   });
 
+  it('returns other Clerk form errors as 400 with Clerk\'s message, not a 500', async () => {
+    UserMock.findOne.mockResolvedValue(null);
+    clerk.users.createUser.mockRejectedValueOnce({
+      errors: [{ code: 'form_username_invalid_length', longMessage: 'Username must be between 4 and 64 characters long.' }]
+    });
+    const res = await request(app).post(`${API}/auth/register`).send(registerBody());
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('CLERK_VALIDATION');
+    expect(res.body.message).toBe('Username must be between 4 and 64 characters long.');
+    expect(UserMock.create).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['weak password', { password: 'password' }, 'password'],
     ['invalid email', { email: 'not-an-email' }, 'email'],
     ['bad username characters', { username: 'ada lovelace!' }, 'username'],
+    ['username shorter than Clerk allows', { username: 'abc' }, 'username'],
     ['terms not accepted', { acceptTerms: undefined }, 'acceptTerms'],
     ['terms explicitly declined', { acceptTerms: false }, 'acceptTerms'],
     ['under 13', { dateOfBirth: dobForAge(12) }, 'dateOfBirth']
@@ -170,7 +183,7 @@ describe('POST /auth/login', () => {
 
     const res = await request(app).post(`${API}/auth/login`).send(creds);
     expect(res.status).toBe(200);
-    expect(res.body.profile.username).toBe('ada');
+    expect(res.body.profile.username).toBe('adalove');
     expect(clerk.users.verifyPassword).toHaveBeenCalledWith({ userId: 'user_clerk_123', password: creds.password });
   });
 
@@ -355,7 +368,7 @@ describe('requireAuth + /auth/profile', () => {
     signIn(fakeUser());
     const res = await request(app).get(`${API}/auth/profile`).set('Authorization', 'Bearer ok');
     expect(res.status).toBe(200);
-    expect(res.body.username).toBe('ada');
+    expect(res.body.username).toBe('adalove');
     expect(res.body).not.toHaveProperty('clerkUserId');
   });
 
@@ -447,7 +460,7 @@ describe('GET /users/:username (public profile)', () => {
     UserMock.findOne.mockResolvedValue(fakeUser());
     const res = await request(app).get(`${API}/users/ada`);
     expect(res.status).toBe(200);
-    expect(res.body.username).toBe('ada');
+    expect(res.body.username).toBe('adalove');
     expect(res.body).not.toHaveProperty('email');
     expect(res.body).not.toHaveProperty('telephone');
     expect(res.body).not.toHaveProperty('dateOfBirth');
